@@ -613,6 +613,17 @@ class MiniApp:
             form = await self.s.match_form(ev)
             out["sportradar_ok"] = bool(form and form.ok)
             out["detail_s"] = round(time.time() - t, 2)
+        if request.query.get("probe"):        # does the list endpoint carry the cook markets? (one paged call)
+            from collections import Counter
+            from fancy_markets import MARKET_IDS
+            t = time.time()
+            try:
+                pe = await self.s.bookmaker.list_events(24, market_ids=MARKET_IDS)
+                c = Counter(mid for e in pe for (mid, _sp) in e.markets)
+                out["probe"] = {"events": len(pe), "markets": dict(sorted(c.items())), "s": round(time.time() - t, 1),
+                                "sample": {f"{m}|{sp}": len(o) for (m, sp), o in (pe[0].markets.items() if pe else [])}}
+            except Exception as exc:
+                out["probe"] = {"error": exc.__class__.__name__}
         out["sportradar_failures"] = self.s.sr.failures
         out["sportybet_rate_limited"] = getattr(self.s.bookmaker, "rate_limited", None)
         tr = getattr(self.s, "tracker", None)
