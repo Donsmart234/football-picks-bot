@@ -171,6 +171,7 @@ class MiniApp:
         app.router.add_post("/api/admin/ladder_week", self.admin_ladder_week)
         app.router.add_get("/api/admin/job", self.admin_job)
         app.router.add_post("/api/admin/tick", self.admin_tick)
+        app.router.add_get("/api/admin/sb", self.admin_sb)
 
     # ---- static -----------------------------------------------------------------
     def _version(self) -> str:
@@ -593,6 +594,27 @@ class MiniApp:
                                      status=502)
         return web.json_response({"id": pm.id})
 
+
+    async def admin_sb(self, request: web.Request) -> web.Response:
+        """Admin: one paced read-only SportyBet factsCenter GET through the relay (market / parameter discovery).
+        ?path=/factsCenter/...&<params>; answers a summary (bizCode, totalNum, tournaments, events) unless raw=1."""
+        path = request.query.get("path", "")
+        if not path.startswith("/factsCenter/"):
+            return web.json_response({"error": "path must start with /factsCenter/"}, status=400)
+        params = {k: v for k, v in request.query.items() if k not in ("path", "raw")}
+        try:
+            body = await self.s.bookmaker._get_json(path, params, tries=2)
+        except Exception as exc:
+            return web.json_response({"error": exc.__class__.__name__})
+        if request.query.get("raw"):
+            return self._gz(web.json_response(body))
+        d = body.get("data") or {}
+        tours = d.get("tournaments") or [] if isinstance(d, dict) else []
+        return web.json_response({"bizCode": body.get("bizCode"), "message": body.get("message"),
+                                  "totalNum": d.get("totalNum") if isinstance(d, dict) else None,
+                                  "tournaments": [(t.get("id"), t.get("name"), len(t.get("events") or []))
+                                                  for t in tours][:40],
+                                  "events": sum(len(t.get("events") or []) for t in tours)})
 
     async def diag(self, request: web.Request) -> web.Response:
         out: dict = {"time": datetime.now(timezone.utc).isoformat(),

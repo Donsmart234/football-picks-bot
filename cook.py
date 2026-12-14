@@ -609,6 +609,8 @@ class Cooker:
                 msg = f"{comp} has no games {win_phrase(req.window_label)}."
                 if near:
                     msg += f" Nearest date it plays: {near}."
+                else:
+                    msg += " SportyBet lists no games for it in the next 14 days."
                 return {"ok": False, "error": msg, "request": req.to_json(), "nearest": near}
         team_hits: list[str] = []
         if req.team_words:
