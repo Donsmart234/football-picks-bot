@@ -136,8 +136,9 @@ class FakeBM:
     def __init__(self, events, markets):
         self.events, self.markets, self.booked = events, markets, []
 
-    async def list_events(self, hours=24, market_ids=None):
-        return list(self.events)
+    async def list_events(self, hours=24, market_ids=None, tournament=None):
+        self.calls = getattr(self, "calls", []) + [(hours, tournament)]
+        return [e for e in self.events if not tournament or e.tournament_id == tournament]
 
     async def event_markets(self, eid, families=None, ttl=600, cache=True):
         return self.markets.get(eid, [])
@@ -249,6 +250,7 @@ async def engine():
     r = req("give me gg 20th dec ucl", cmd=False)
     res = await c4.cook(r)
     check(not res["ok"] and "Champions League has no games" in res["error"], f"no UCL games: said plainly ({res['error']})")
+    check(any(t == "sr:tournament:7" for _, t in c4.bm.calls), "competition request reads only that competition's list")
 
     # recook excludes used selections
     res1 = await c.cook(req("normal 5"))

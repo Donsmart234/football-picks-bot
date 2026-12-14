@@ -239,7 +239,8 @@ class SportyBetNG(BookmakerAdapter):
             raise httpx.HTTPStatusError(f"WAF challenge ({waf or 202})", request=r.request, response=r)
         r.raise_for_status()
 
-    async def _get_page(self, hours: int, page: int, market_ids: str | None = None) -> dict:
+    async def _get_page(self, hours: int, page: int, market_ids: str | None = None,
+                        tournament: str | None = None) -> dict:
         params = {
             "sportId": "sr:sport:1",
             "marketId": market_ids or f"{MARKET_1X2},{MARKET_OU},{MARKET_DC},{MARKET_BTTS}",
@@ -248,6 +249,8 @@ class SportyBetNG(BookmakerAdapter):
             "option": 1,
             "timeline": hours,
         }
+        if tournament:                       # one competition only (sr:tournament:<id>, checked 2026-12-14)
+            params["tournamentId"] = tournament
         for attempt in range(2):  # at most one retry
             try:
                 body = await self._get_json("/factsCenter/pcUpcomingEvents", params)
@@ -316,16 +319,20 @@ class SportyBetNG(BookmakerAdapter):
         max_age = self._cache_seconds if max_age is None else max_age
         best = None
         for key, (ts, evs) in self._cache.items():
+            if isinstance(key, tuple) and len(key) == 3:
+                continue
             h, mids = (key, None) if isinstance(key, int) else key
             if mids == market_ids and h >= hours and time.time() - ts < max_age and evs:
                 if best is None or h < best[0]:
                     best = (h, evs)
         return best[1] if best else None
 
-    async def list_events(self, hours: int = 24, market_ids: str | None = None) -> list[Event]:
+    async def list_events(self, hours: int = 24, market_ids: str | None = None,
+                          tournament: str | None = None) -> list[Event]:
         """Upcoming events with the main markets (default) or the given comma-separated market ids, e.g.
         "1,18,900069" (the list endpoint returns every line of each requested market). Cached per (hours, ids)."""
-        key = hours if not market_ids else (hours, market_ids)
+        key = hours if not (market_ids or tournament) else ((hours, market_ids) if not tournament
+                                                            else (hours, market_ids, tournament))
         cached = self._cache.get(key)
         if cached and time.time() - cached[0] < self._cache_seconds:
             return cached[1]
@@ -336,7 +343,7 @@ class SportyBetNG(BookmakerAdapter):
                 return cached[1]
             seen: set[str] = set()
             events: list[Event] = []
-            first = await self._get_page(hours, 1, market_ids)
+            first = await self._get_page(hours, 1, market_ids, tournament)
             self._extract(first, seen, events)
             total = int(first.get("totalNum") or 0)
             pages = min(self.MAX_PAGES, math.ceil(total / self.PAGE_SIZE) + 1) if total else 1
@@ -345,7 +352,7 @@ class SportyBetNG(BookmakerAdapter):
             async def fetch(p: int) -> dict:
                 async with sem:
                     try:
-                        return await self._get_page(hours, p, market_ids)
+                        return await self._get_page(hours, p, market_ids, tournament)
                     except Exception as exc:
                         log.warning("%s page %s skipped: %s", self.BRAND, p, exc)
                         return {}

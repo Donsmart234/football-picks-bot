@@ -265,6 +265,14 @@ class Cooker:
         hours = self._hours(req.end)
         cached = getattr(self.bm, "cached_events", None)
         evs = cached(hours, MARKET_IDS) if callable(cached) else None
+        if evs is None and req.competitions and not req.name_filters:
+            evs = []                            # one small call per competition instead of the whole list
+            for ut in req.competitions:
+                try:
+                    evs += await self.bm.list_events(hours, market_ids=MARKET_IDS, tournament=f"sr:tournament:{ut}")
+                except TypeError:
+                    evs = None
+                    break
         if evs is None:
             try:
                 evs = await self.bm.list_events(hours, market_ids=MARKET_IDS)
@@ -295,7 +303,12 @@ class Cooker:
 
     async def nearest_date(self, req: CookRequest) -> str:
         try:
-            evs = await self.bm.list_events(336)
+            if req.competitions and not req.name_filters:
+                evs = []
+                for ut in req.competitions:
+                    evs += await self.bm.list_events(336, market_ids="1", tournament=f"sr:tournament:{ut}")
+            else:
+                evs = await self.bm.list_events(336)
         except Exception:
             return ""
         now = datetime.now(timezone.utc)
