@@ -42,7 +42,8 @@ import model
 import safety
 from bookmakers import BookingError, Event, Selection
 from cookparse import CookRequest, describe
-from fancy_markets import CATALOGUE, FANCY, STANDARD, count_prob, grid_prob, is_fancy, line_of, pick_label, usable_spec
+from fancy_markets import (CATALOGUE, FANCY, MARKET_IDS, STANDARD, count_prob, grid_prob, is_fancy, line_of, pick_label,
+                           usable_spec)
 
 log = logging.getLogger(__name__)
 TZ = ZoneInfo(config.LOCAL_TZ)
@@ -258,7 +259,12 @@ class Cooker:
         return 336
 
     async def window_events(self, req: CookRequest) -> list[Event]:
-        evs = await self.bm.list_events(self._hours(req.end))
+        """Events in the window WITH every cook market line (the list endpoint returns the requested markets, checked
+        2026-12-14: one paged call instead of one 1-2 MB event page per match, which SportyBet rate-limits)."""
+        try:
+            evs = await self.bm.list_events(self._hours(req.end), market_ids=MARKET_IDS)
+        except TypeError:                       # adapters without market_ids (tests)
+            evs = await self.bm.list_events(self._hours(req.end))
         soon = datetime.now(timezone.utc) + timedelta(minutes=5)
         start = max(req.start or soon, soon)
         return [e for e in evs if start < e.start <= req.end and not _EXCLUDE.search(f"{e.league_full} {e.home} {e.away}")]
@@ -472,8 +478,21 @@ class Cooker:
                 return lp
         return ""
 
+    @staticmethod
+    def listed_markets(e: Event) -> list[dict]:
+        out = []
+        for (mid, spec), outs in (e.markets or {}).items():
+            if mid not in CATALOGUE:
+                continue
+            out.append({"id": mid, "specifier": spec, "desc": "", "group": "", "source": "",
+                        "outcomes": [{"id": o.id, "desc": o.desc, "odds": o.odds, "active": o.active, "prob": o.prob}
+                                     for o in outs.values()]})
+        return out
+
     async def analyse(self, e: Event, req: CookRequest, wide: bool, min_p: float) -> tuple[list[CLeg], str]:
-        mk = await self.bm.event_markets(e.event_id, CATALOGUE, cache=False)
+        mk = self.listed_markets(e)
+        if len({m["id"] for m in mk}) < 4:      # the list had (almost) nothing: read the event page
+            mk = await self.bm.event_markets(e.event_id, CATALOGUE, cache=False)
         if mk is None:
             return [], "SportyBet didn't answer"
         if not mk:

@@ -260,6 +260,23 @@ async def engine():
     res = await c.book(res1)
     check(res["code"] == "TST123" and len(bm.booked[-1]) == len(res1["legs"]), "book(): one SportyBet code")
 
+    # markets carried by the event list are used directly (no event page call)
+    from bookmakers import Outcome
+    e0 = c.bm.events[0]
+    e0.markets = {(m["id"], m["specifier"]): {o["id"]: Outcome(o["id"], o["desc"], o["odds"], True, o["prob"])
+                                             for o in m["outcomes"]} for m in std_markets()}
+    calls = []
+    orig = c.bm.event_markets
+
+    async def spy(*a, **k):
+        calls.append(a)
+        return await orig(*a, **k)
+    c.bm.event_markets = spy
+    legs0, err0 = await c.analyse(e0, req("fancy"), False, 0.75)
+    check(not calls and legs0 and not err0, "list-endpoint markets used, no event page fetched")
+    c.bm.event_markets = orig
+    e0.markets = {}
+
     # quality bar unit
     from cook import CLeg
     e = c.bm.events[0]
