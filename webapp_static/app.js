@@ -150,7 +150,7 @@
           <div class="m">${(x.legs || []).map((l) => esc(l.home + " v " + l.away + " · " + l.pick)).join("<br>")}${x.note && !x.legs.length ? esc(x.note) : ""}</div></div>`).join("") : `<div class="sub">No tickets yet: the first code comes at about 09:00 WAT.</div>`}</div>`;
     } else {
       h += `<div class="card"><div class="label" style="margin-top:0">Start a plan</div>
-        <div class="row2"><input class="field num" id="rostake" inputmode="numeric" placeholder="Stake, e.g. 1000" value="1000">
+        <div class="row2"><input class="field num" id="rostake" inputmode="text" autocomplete="off" placeholder="Stake, e.g. 500, 5h, 1k" value="1000">
         <input class="field num" id="roband" placeholder="Daily odds" value="${esc(band)}"></div>
         <button class="btn" data-act="rostart">Start rollover</button>
         <button class="btn ghost small" data-act="roplan">Show the 16-day table</button><div id="plan"></div></div>`;

@@ -34,7 +34,7 @@ MENU_TEXT = (
     "<b>Rollover</b> 16-day savings ladder, 1.50-2.00 a day\n"
     f"{RULE}\n"
     "Or type it: <code>sharp 5 odds today</code> · <code>cook fancy</code> · <code>cook mega 700 odds</code> · "
-    "<code>GG for 20th Dec UCL</code> · <code>cards and no penalty 30 odds</code> · <code>start rollover 1k</code>\n"
+    "<code>GG for 20th Dec UCL</code> · <code>cards and no penalty 30 odds</code> · <code>start rollover 5h</code>\n"
     + RG)
 
 
@@ -604,7 +604,7 @@ async def post_init(app: Application) -> None:
     try:
         await app.bot.set_my_commands([
             BotCommand("start", "Menu"), BotCommand("cook", "Cook: /cook fancy · /cook mega · /cook normal 5"),
-            BotCommand("rollover", "Rollover: /rollover start 1k · plan · tickets · skip · stop"),
+            BotCommand("rollover", "Rollover: /rollover start 5h (or 1k) · plan · tickets · skip · stop"),
             BotCommand("clear", "Clear the chat"), BotCommand("help", "How it works"),
         ])
     except Exception as exc:

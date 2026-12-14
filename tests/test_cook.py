@@ -252,6 +252,28 @@ async def engine():
     check(not res["ok"] and "Champions League has no games" in res["error"], f"no UCL games: said plainly ({res['error']})")
     check(any(t == "sr:tournament:7" for _, t in c4.bm.calls), "competition request reads only that competition's list")
 
+    # a competition on a break: nothing in 14 days, its next game 37 days out -> found by the one longer look
+    import cook as _cook
+    ucl = Event("sr:match:777", "Real Madrid", "Inter", datetime.now(timezone.utc) + timedelta(days=37),
+                "UEFA Champions League", "International Clubs", "sr:tournament:7", home_id="sr:competitor:1",
+                away_id="sr:competitor:2", category_id="sr:category:393", market_count=400)
+    seen_hours = []
+    orig_le = c4.bm.list_events
+
+    async def le_by_hours(hours=24, market_ids=None, tournament=None):
+        seen_hours.append(hours)
+        evs = await orig_le(hours, market_ids, tournament)
+        return [e for e in evs + ([ucl] if tournament == "sr:tournament:7" else [])
+                if e.start <= datetime.now(timezone.utc) + timedelta(hours=hours)]
+    c4.bm.list_events = le_by_hours
+    res = await c4.cook(req("give me gg 20th dec ucl", cmd=False))
+    want = ucl.start.astimezone(_cook.TZ).strftime("%a %d %b")
+    check(not res["ok"] and res.get("nearest") == want and f"Nearest date it plays: {want}" in res["error"],
+          f"no UCL games in 14 days: nearest date beyond them ({res.get('error')})")
+    check(_cook.NEAREST_LONG_HOURS in seen_hours and max(seen_hours) == _cook.NEAREST_LONG_HOURS,
+          "nearest date: one longer, competition-filtered look after the 14-day one")
+    c4.bm.list_events = orig_le
+
     # recook excludes used selections
     res1 = await c.cook(req("normal 5"))
     ex = {sel_key(l) for l in res1["legs"]}

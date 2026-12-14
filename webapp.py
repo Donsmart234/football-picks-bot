@@ -128,6 +128,7 @@ class MiniApp:
         self._img_tokens: dict[str, tuple[float, str, str]] = {}
         self._img_jpg: dict[str, bytes] = {}
         self._jobs: dict[str, dict] = {}
+        self._what_if_lock = asyncio.Lock()
 
     def owner_id(self) -> int | None:
         return self._owner_id or config.OWNER_TELEGRAM_ID or self.s.storage.get_owner()
@@ -308,6 +309,38 @@ class MiniApp:
             band = _band_param(data.get("band"))
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        what_if = data.get("what_if_min_p")
+        if what_if not in (None, ""):
+            # preview-only "what if the Safe bar were X": same cached pool, nothing booked or saved, bar restored after
+            try:
+                wp = float(what_if)
+            except (TypeError, ValueError):
+                return web.json_response({"error": "what_if_min_p: a number 0.70-0.95"}, status=400)
+            if not 0.70 <= wp <= 0.95:
+                return web.json_response({"error": "what_if_min_p: a number 0.70-0.95"}, status=400)
+            import ladder
+            import safety
+            sc = self.s.scanner
+            async with self._what_if_lock:
+                pool = await sc.pool(day)                        # the cached pool: no extra SportyBet calls
+                await sc.ensure_stats(pool, list(pool.events))
+                notes = {id(l): l.safe_note for ls in pool.legs.values() for l in ls}
+                old = (ladder.MIN_P, safety.SAFE_MIN_P)
+                ladder.MIN_P = safety.SAFE_MIN_P = wp
+                try:
+                    for eid, ls in pool.legs.items():
+                        if eid in pool.forms:
+                            for l in ls:
+                                l.safe_note = safety.leg_problem(l, pool.forms[eid], min_p=wp)
+                    res = await sc.ladder_slip(day=day, fresh=False, band=band)
+                finally:
+                    ladder.MIN_P, safety.SAFE_MIN_P = old
+                    for ls in pool.legs.values():
+                        for l in ls:
+                            if id(l) in notes:
+                                l.safe_note = notes[id(l)]
+            return self._gz(web.json_response({"preview": True, "booked": False, "what_if_min_p": wp,
+                                               "live_min_p": old[0], **res}))
         res = await self.s.scanner.ladder_slip(day=day, fresh=bool(data.get("fresh")), band=band)
         return self._gz(web.json_response({"preview": True, "booked": False, **res}))
 

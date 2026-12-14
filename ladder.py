@@ -51,6 +51,7 @@ MIN_P = float(__import__("os").environ.get("SAFE_MIN_P") or 0.85)   # market est
 MAX_LEGS = 4
 LEG_MIN_ODDS = float(__import__("os").environ.get("LADDER_LEG_MIN_ODDS") or 1.05)   # 1.12 until 2026-11-14: 85% legs price ~1.05-1.12
 MIN_STAKE = 100.0
+SB_MIN_STAKE = 10.0                # SportyBet NG minimum stake per slip; no ladder stake goes below it
 MAX_STAKE = 100_000_000.0
 DAYS = 16
 DEFAULT_BAND = (1.50, 2.00)       # user's choice 2026-12-14 (1.50-1.80 from 2026-11-14)
@@ -174,24 +175,43 @@ def scale(start: float | None) -> float:
 
 
 def check_start(start) -> float:
+    """A starting stake: a number or text like '500', '5h', '1k', '1.5k', '₦500', 'N500'."""
+    if isinstance(start, str) and start.strip():
+        t = start.strip()
+        v = parse_amount(t) if not re.fullmatch(r"\d+(\.\d+)?", t) else float(t)
+        if v is None or _AMOUNT.sub("", t).strip():
+            raise ValueError("The starting stake must be a number, e.g. 500, 5h, 1k or 1.5k.")
+        start = v
     try:
         s = float(start if start not in (None, "") else BASE)
     except (TypeError, ValueError):
-        raise ValueError("The starting stake must be a number, e.g. 1000 or 2k.")
+        raise ValueError("The starting stake must be a number, e.g. 500, 5h, 1k or 1.5k.")
     if not MIN_STAKE <= s <= MAX_STAKE:
         raise ValueError(f"The starting stake must be between {MIN_STAKE:,.0f} and {MAX_STAKE:,.0f}.")
     return s
 
 
+def clean_stake(x: float) -> float:
+    """Round a scaled stake to a figure you'd type on a slip: to 10 under 1,000, 50 under 10,000, 100 under
+    100,000, 500 above. Template figures at 1,000 (2 significant figures) are unchanged by it, so a 1,000 or 500
+    start is exactly the template (500 scales to multiples of 50)."""
+    step = 10 if x < 1000 else 50 if x < 10_000 else 100 if x < 100_000 else 500
+    return float(max(SB_MIN_STAKE, round(x / step) * step))
+
+
 def stake_for(day: int, start: float | None, band=None) -> float:
     if not 1 <= day <= DAYS:
         raise ValueError(f"Ladder days run 1-{DAYS}.")
-    return r2(derive_template(band)[day - 1][0] * scale(start))
+    if day == 1:
+        return r2(float(start or BASE))
+    return clean_stake(derive_template(band)[day - 1][0] * scale(start))
 
 
 def save_for(day: int, start: float | None, band=None) -> float | None:
-    s = derive_template(band)[day - 1][1]
-    return None if s is None else r2(s * scale(start))
+    """What the day saves at the plan odds: its return minus the next day's (rounded) stake."""
+    if derive_template(band)[day - 1][1] is None:
+        return None
+    return r2(max(0.0, stake_for(day, start, band) * plan_odds(band) - stake_for(day + 1, start, band)))
 
 
 def plan_rows(start: float | None = BASE, band=None) -> list[dict]:
@@ -309,7 +329,8 @@ def outcome_text(row: dict, d: dict) -> str:
 
 
 # ---------------------------------------------------------------- parsing (commands + chat)
-_AMOUNT = re.compile(r"(?<![\w.])(?:ngn|n|₦)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|m|thousand|million)?(?![\w.])",
+_AMOUNT = re.compile(r"(?<![\w.])(?:ngn|n|₦)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|m|h|thousand|million|hundred)?"
+                     r"(?![\w.])",
                      re.I)
 
 
@@ -332,13 +353,15 @@ def strip_band(text: str) -> str:
 
 
 def parse_amount(text: str) -> float | None:
-    """'2k' -> 2000, '1.5k' -> 1500, '2,000' -> 2000, '₦5000' -> 5000. The '2' of '2 odds' is ignored."""
+    """'2k' -> 2000, '1.5k' -> 1500, '5h' -> 500 (h = hundred), '2,000' -> 2000, '₦5000' / 'N500' -> amount.
+    The '2' of '2 odds' is ignored."""
     t = re.sub(r"\b(?:2|two)\s*-?\s*odds?\b", " ", strip_band(text), flags=re.I)
     t = re.sub(r"\b\d+\s*(?:days?|legs?)\b", " ", t, flags=re.I)
     for m in _AMOUNT.finditer(t):
         v = float(m.group(1).replace(",", ""))
         unit = (m.group(2) or "").lower()
-        v *= 1000 if unit in ("k", "thousand") else 1_000_000 if unit in ("m", "million") else 1
+        v *= (1000 if unit in ("k", "thousand") else 1_000_000 if unit in ("m", "million")
+              else 100 if unit in ("h", "hundred") else 1)
         if v >= MIN_STAKE or unit:
             return v
     return None

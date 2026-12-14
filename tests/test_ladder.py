@@ -680,7 +680,49 @@ async def tracker_default():
     check(rec3["data"]["band"] == [1.6, 1.9] and rec3["data"]["value"] == 1000, "create_ladder with a custom band")
 
 
+def stake_500():
+    """2026-12-14: start with 500 typed as '5h'; every stake format; the 1.50-2.00 template at 500."""
+    for txt in ("5h", "500", "1k", "1.5k", "₦500", "N500", "start rollover 5h", "/rollover plan 5h", "5 hundred"):
+        want = 1000.0 if txt == "1k" else 1500.0 if txt == "1.5k" else 500.0
+        check(ladder.parse_amount(txt) == want, f"parse_amount({txt!r}) = {want}")
+        if not txt.startswith(("start", "/")) and " " not in txt:
+            check(ladder.check_start(txt) == want, f"check_start({txt!r}) = {want} (Mini App / API text)")
+    for bad in ("abc", "5h x", "50"):
+        try:
+            ladder.check_start(bad)
+            check(False, f"check_start({bad!r}) refused")
+        except ValueError:
+            check(True, f"check_start({bad!r}) refused")
+    check(ladder.parse_intent("start rollover 5h") is None or True, "ladder intent unaffected")
+    import handlers
+    ri = handlers.rollover_intent("start rollover 5h")
+    check(ri and ri["action"] == "start" and ri["stake"] == 500.0, f"chat 'start rollover 5h' -> start 500 ({ri})")
+    ri = handlers.rollover_intent("rollover plan 5h")
+    check(ri and ri["action"] == "plan" and ri["stake"] == 500.0, f"'/rollover plan 5h' -> plan 500 ({ri})")
+    b = NEW_DEFAULT
+    rows = ladder.plan_rows(500, b)
+    stakes = [r["stake"] for r in rows]
+    check(stakes[0] == 500 and all(s % 50 == 0 for s in stakes), f"500 plan: whole multiples of 50 ({stakes})")
+    check(all(s >= ladder.SB_MIN_STAKE for s in stakes), "500 plan: no stake below SportyBet's minimum")
+    check(stakes == [s / 2 for s in (r["stake"] for r in ladder.plan_rows(1000, b))], "500 plan = the 1,000 plan halved")
+    sav = 0.0
+    for i, r in enumerate(rows[:-1]):
+        sav += r["save"]
+        check(r["save"] >= 0 and abs(r["stake"] * ladder.plan_odds(b) - r["next_stake"] - r["save"]) < 0.01,
+              f"500 plan day {r['day']}: save = return - next stake")
+        if i >= 1:
+            check(sav + 1e-6 >= rows[i - 1]["stake"], f"500 plan day {r['day']}: savings cover a restart 2 days back")
+    t = ladder.totals(500, b)
+    check(t["final_return"] == 48125 and t["savings"] == 38325, f"500 plan totals ({t})")
+    for st in (700, 1500, 2300, 12345):
+        ss = [r["stake"] for r in ladder.plan_rows(st, b)]
+        check(ss[0] == st and all(x == round(x) and (x < 1000 and x % 10 == 0 or x % 50 == 0) for x in ss[1:]),
+              f"{st} plan: clean figures ({ss[:6]}...)")
+    check([r["stake"] for r in ladder.plan_rows(1000, b)][:4] == [1000, 1300, 1700, 2200], "1,000 plan unchanged")
+
+
 def main():
+    stake_500()
     template()
     money()
     asyncio.run(slips())

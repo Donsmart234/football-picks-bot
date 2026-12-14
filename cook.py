@@ -58,6 +58,7 @@ LEG_ODDS = {"normal": (1.15, 2.60), "fancy": (1.20, 2.60), "mega": (1.15, 2.60),
 MAX_LEGS = {"normal": 14, "fancy": 22, "mega": 50, "market": 50}
 STANDARD_SHARE = 0.4            # fancy cook: at most this share of standard legs
 SB_MAX = 50                     # SportyBet's betslip maximum
+NEAREST_LONG_HOURS = int(os.environ.get("COOK_NEAREST_HOURS") or 1440)   # 60 days: second look for a competition's next game
 _EXCLUDE = re.compile(r"simulated|\bsrl\b|esoccer|e-football|virtual|ebattle|friendl|\bwomen|\bu-?(1[5-9]|2[0-3])\b|"
                       r"reserve|youth|amateur", re.I)
 STD_KIND = {"1": "1x2", "10": "dc", "11": "dnb", "18": "total", "19": "team_total", "20": "team_total", "29": "btts",
@@ -302,17 +303,24 @@ class Cooker:
         return [e for e in events if any(w in norm(e.home) or w in norm(e.away) for w in hits)], hits
 
     async def nearest_date(self, req: CookRequest) -> str:
-        try:
-            if req.competitions and not req.name_filters:
-                evs = []
-                for ut in req.competitions:
-                    evs += await self.bm.list_events(336, market_ids="1", tournament=f"sr:tournament:{ut}")
-            else:
-                evs = await self.bm.list_events(336)
-        except Exception:
-            return ""
         now = datetime.now(timezone.utc)
-        cand = [e for e in evs if e.start > now and self.comp_match(e, req)]
+        comp_only = bool(req.competitions and not req.name_filters)
+        cand: list = []
+        # 14 days first; a competition on a winter / international break gets one longer look (one paged call per
+        # competition, tournament-filtered, so it stays cheap on the rate limit)
+        for hours in ((336, NEAREST_LONG_HOURS) if comp_only else (336,)):
+            try:
+                if comp_only:
+                    evs = []
+                    for ut in req.competitions:
+                        evs += await self.bm.list_events(hours, market_ids="1", tournament=f"sr:tournament:{ut}")
+                else:
+                    evs = await self.bm.list_events(hours)
+            except Exception:
+                break
+            cand = [e for e in evs if e.start > now and self.comp_match(e, req)]
+            if cand:
+                break
         if not cand:
             return ""
         ref = req.start or now
@@ -623,7 +631,7 @@ class Cooker:
                 if near:
                     msg += f" Nearest date it plays: {near}."
                 else:
-                    msg += " SportyBet lists no games for it in the next 14 days."
+                    msg += f" SportyBet lists no games for it in the next {NEAREST_LONG_HOURS // 24} days."
                 return {"ok": False, "error": msg, "request": req.to_json(), "nearest": near}
         team_hits: list[str] = []
         if req.team_words:

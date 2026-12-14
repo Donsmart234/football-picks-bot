@@ -57,7 +57,7 @@ excluded; edits the same message), Slip image, Menu.
 1,000 · 1,300 · 1,700 · 2,200 · 2,900 · 3,800 · 5,000 · 6,600 · 8,700 · 11,000 · 14,000 · 18,000 · 24,000 · 32,000 ·
 42,000 · 55,000 -> 96,250 winning + 76,650 savings. A cut restarts 2 days back from savings. Morning code ~09:00 WAT.
 Commands: `/rollover` (status) · `/rollover start [stake] [band]` · `/rollover plan [stake]` · `/rollover tickets` ·
-`/rollover skip` · `/rollover stop` (asks to confirm) · chat "start rollover 1k".
+`/rollover skip` · `/rollover stop` (asks to confirm) · chat "start rollover 1k". Stakes accept 500, 5h (h = hundred), 1k, 1.5k, ₦500, N500.
 
 ## Clean chat
 Commands and chat lines are deleted after they are read; menus are edited in place (a new menu replaces the old one);
