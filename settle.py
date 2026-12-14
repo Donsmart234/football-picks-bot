@@ -46,6 +46,8 @@ class MatchResult:
     minute: int | None = None          # live: minute of play (from timeinfo.played seconds)
     phase: str = ""                    # live: 1h | ht | 2h | other (extra time, penalties, interruptions)
     cards: dict = field(default_factory=dict)     # {"y": (h,a), "r": (h,a), "yr": (h,a), "y_h1": .., "r_h1": ..}
+    goals_seq: list | None = None      # "h" / "a" per regular-time goal in order (match_timeline), None = unknown
+    pens: int | None = None            # penalties awarded in regular time (match_timeline), None = unknown
 
     @property
     def score(self) -> str:
@@ -179,7 +181,38 @@ class ResultsClient:
             if tot("40") or tot("50"):
                 res.cards = {"y": tot("40") or (0, 0), "r": tot("50") or (0, 0), "yr": tot("45") or (0, 0),
                              "y_h1": half("1627"), "r_h1": half("1628")}
+            elif vals:
+                res.cards = {"y": (0, 0), "r": (0, 0), "yr": (0, 0), "y_h1": half("1627"), "r_h1": half("1628")}
+            await self._timeline(mid, res)
         return res
+
+    async def _timeline(self, mid: str, res: MatchResult) -> None:
+        """Goal order and penalties awarded in regular time from match_timeline (only when the match ended in regular
+        time and the goal events add up to the final score)."""
+        tl = await self._doc(f"match_timeline/{mid}")
+        evs = (tl or {}).get("events") or []
+        if not evs or res.ft is None:
+            return
+        seq, last, pens = [], (0, 0), 0
+        for e in sorted(evs, key=lambda x: x.get("uts") or 0):
+            if e.get("type") == "periodstart" and int(e.get("period") or 0) not in (1, 2, 31):
+                break                                   # extra time / penalties: regular time is over
+            if e.get("type") == "penalty_rewarded" and e.get("team") in ("home", "away"):
+                pens += 1
+            if e.get("type") == "goal":
+                r = _pair(e.get("result"))
+                if r is None:
+                    return
+                if r == (last[0] + 1, last[1]):
+                    seq.append("h")
+                elif r == (last[0], last[1] + 1):
+                    seq.append("a")
+                else:
+                    return                              # inconsistent feed: leave it to a manual check
+                last = r
+        if last == tuple(res.ft):
+            res.goals_seq = seq
+            res.pens = pens
 
 
 # ------------------------------------------------------------------ evaluation
@@ -270,8 +303,86 @@ BOOKING = {"139": ("ft", "total"), "152": ("h1", "total"), "136": ("ft", "1x2"),
            "900312": ("ft", "hcp")}
 
 
+TIMELINE = {"900987", "60020", "60021", "60022", "60302", "60305", "60308"}
+CARD_ONLY = {"146"}
+
+
 def needs_stats(leg: dict) -> bool:
-    return leg.get("market_id") in CORNER or leg.get("market_id") in BOOKING
+    m = leg.get("market_id")
+    return m in CORNER or m in BOOKING or m in TIMELINE or m in CARD_ONLY
+
+
+def _max_run(seq: list, who: str) -> int:
+    best = cur = 0
+    for g in seq:
+        cur = cur + 1 if g == who else 0
+        best = max(best, cur)
+    return best
+
+
+def _max_lead(seq: list, who: str) -> int:
+    d = best = 0
+    for g in seq:
+        d += 1 if g == "h" else -1
+        best = max(best, d if who == "h" else -d)
+    return best
+
+
+def _special(leg: dict, r: MatchResult) -> tuple[str, str] | None:
+    """Cook fancy markets (fancy_markets.py) settled from the score, the timeline and the match details."""
+    mid, o = leg.get("market_id", ""), leg.get("outcome_id", "")
+    ft, ht = r.ft, r.ht
+    yes = {"74": True, "76": False}
+    if mid in ("31", "32", "33", "34", "863", "865"):
+        i, j = ft
+        hit = {"31": j == 0, "32": i == 0, "33": i > j and j == 0, "34": j > i and i == 0,
+               "863": i > j or i == 0 or j == 0, "865": j > i or i == 0 or j == 0}[mid]
+        return _wl(hit if yes.get(o) else (not hit) if o in yes else None), ""
+    if mid in ("56", "57", "900984", "48", "49", "50", "51"):
+        if ht is None:
+            return "check", "no half-time score in the feed"
+        h1, h2 = ht, (ft[0] - ht[0], ft[1] - ht[1])
+        if mid == "56":
+            hit = h1[0] > 0 and h2[0] > 0
+        elif mid == "57":
+            hit = h1[1] > 0 and h2[1] > 0
+        elif mid == "900984":
+            hit = sum(h1) > 0 and sum(h2) > 0
+        elif mid == "48":
+            hit = h1[0] > h1[1] and h2[0] > h2[1]
+        elif mid == "49":
+            hit = h1[1] > h1[0] and h2[1] > h2[0]
+        elif mid == "50":
+            hit = h1[0] > h1[1] or h2[0] > h2[1]
+        else:
+            hit = h1[1] > h1[0] or h2[1] > h2[0]
+        return _wl(hit if yes.get(o) else (not hit) if o in yes else None), f"HT {ht[0]}-{ht[1]}"
+    if mid == "900987":
+        if r.pens is None:
+            return "check", "no penalty data in the feed"
+        hit = r.pens > 0
+        return _wl(hit if yes.get(o) else (not hit) if o in yes else None), f"penalties awarded {r.pens}"
+    if mid in ("60020", "60021", "60022", "60302", "60305", "60308"):
+        if r.goals_seq is None:
+            return "check", "no goal order in the feed"
+        seq = r.goals_seq
+        if mid.startswith("6002"):
+            who = {"60020": "any", "60021": "h", "60022": "a"}[mid]
+            run = max(_max_run(seq, "h"), _max_run(seq, "a")) if who == "any" else _max_run(seq, who)
+            hit = run >= 3
+        else:
+            who = {"60302": "any", "60305": "h", "60308": "a"}[mid]
+            lead = max(_max_lead(seq, "h"), _max_lead(seq, "a")) if who == "any" else _max_lead(seq, who)
+            hit = lead >= 3
+        return _wl(hit if yes.get(o) else (not hit) if o in yes else None), "goals " + "".join(seq).upper()
+    if mid == "146":
+        cd = r.cards
+        if not cd:
+            return "check", "no card data in the feed"
+        reds = sum(cd.get("r") or (0, 0)) + sum(cd.get("yr") or (0, 0))
+        hit = reds > 0
+        return _wl(hit if yes.get(o) else (not hit) if o in yes else None), f"red cards {reds}"
+    return None
 
 
 def _count_market(kind: str, h: int, a: int, leg: dict) -> str:
@@ -305,6 +416,9 @@ def settle_leg(leg: dict, r: MatchResult) -> tuple[str, str]:
             return _minute_1x2_final(leg, ft)
         if mid == ANY_TEAM_OVER:
             return _any_team_over(leg, *ft), ""
+        sp = _special(leg, r)
+        if sp is not None:
+            return sp
         if mid in FAMILIES:
             fam = FAMILIES[mid]
             if fam.period == "ft":
@@ -344,7 +458,10 @@ def settle_leg(leg: dict, r: MatchResult) -> tuple[str, str]:
             if sum(yr):
                 return "check", "second-yellow red card: check SportyBet's settlement"
             h, a = y[0] + 2 * rd[0], y[1] + 2 * rd[1]
-            return _count_market(kind, h, a, leg), f"bookings {h}-{a}"
+            out = _count_market(kind, h, a, leg)
+            if sum(rd) and kind in ("home", "away") and _count_market(kind, y[0] + rd[0], y[1] + rd[1], leg) != out:
+                return "check", "red card: the team bookings count depends on how SportyBet counts it"
+            return out, f"bookings {h}-{a}"
     except (TypeError, ValueError) as exc:
         log.info("settle %s failed: %s", mid, exc)
     return "check", "market not auto-settled: check SportyBet"

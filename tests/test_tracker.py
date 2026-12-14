@@ -71,6 +71,7 @@ async def live():
     st = Storage(os.path.join(d, "t.sqlite3"))
     tr = Tracker(FakeServices(st))
     tr.bot = FakeBot()
+    tr.ping_tests = True
     won = await tr.record([L("1", "1", pick="Arsenal", market="1X2", odds=1.4),
                            L("166", "12", "total=8.5", pick="Over 8.5", market="Corners - Over/Under", odds=1.8)],
                           "TESTWIN", "test", "test", "Test", test=True)

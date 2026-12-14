@@ -37,21 +37,3 @@ SPORTYBET_RELAY_URL = os.environ.get("SPORTYBET_RELAY_URL",
 # football.com NG (same platform): direct by default. The SportyBet relay above only forwards to www.sportybet.com
 # ("bad path" for anything else, checked 2026-11-13), so a football.com relay would be a separate function.
 FOOTBALLCOM_RELAY_URL = os.environ.get("FOOTBALLCOM_RELAY_URL", "").strip()
-
-# Bet analyzer access: "owner" (default: the bot stays private), "allowlist" (owner + ANALYZER_USERS) or "public".
-# Only /analyze, bare codes, the analyzer buttons and the Mini App's /api/analyze* routes open up; everything else
-# stays owner-only, and only the owner's analyses are saved to the history.
-ANALYZER_ACCESS = os.environ.get("ANALYZER_ACCESS", "owner").strip().lower()
-ANALYZER_USERS = {int(x) for x in os.environ.get("ANALYZER_USERS", "").replace(" ", "").split(",") if x.isdigit()}
-
-
-def analyzer_allowed(user_id: int | None, owner_id: int | None) -> bool:
-    if user_id is None:
-        return False
-    if owner_id is not None and int(user_id) == int(owner_id):
-        return True
-    if ANALYZER_ACCESS == "public":
-        return True
-    if ANALYZER_ACCESS == "allowlist":
-        return int(user_id) in ANALYZER_USERS
-    return False

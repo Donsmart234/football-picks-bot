@@ -274,6 +274,14 @@ class Scanner:
             evs = await self.bm.list_events(48)
             tmr = local_today + timedelta(days=1)
             return [e for e in evs if e.start.astimezone(TZ).date() == tmr]
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(day)):          # a local date (rollover week preview)
+            from datetime import date as _date
+            d = _date.fromisoformat(day)
+            end = datetime(d.year, d.month, d.day, tzinfo=TZ) + timedelta(days=1)
+            need = (end - now).total_seconds() / 3600 + 1
+            hours = next((h for h in (24, 48, 72, 120, 168, 240) if need <= h), 240)
+            evs = await self.bm.list_events(hours)
+            return [e for e in evs if e.start > now + timedelta(minutes=5) and e.start.astimezone(TZ).date() == d]
         hours = 48 if day == "48h" else 24
         evs = await self.bm.list_events(hours)
         return [e for e in evs if now + timedelta(minutes=5) < e.start <= now + timedelta(hours=hours)]
@@ -297,7 +305,7 @@ class Scanner:
                    rules: Constraints | None = None, fresh: bool = False) -> Pool:
         """Scanned matches for a window. `rules` = match-level constraints (leagues/countries/teams/kick-off):
         when set, the 80 matches are chosen among those that satisfy them (separate cache entry)."""
-        day = day if day in DAYS else "today"
+        day = day if (day in DAYS or re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(day))) else "today"
         mkey = rules.match_key() if rules is not None else ""
         rules = rules if mkey else None
         key = f"{day}|{','.join(sorted(x.lower() for x in leagues or []))}|{cap}|{mkey}"

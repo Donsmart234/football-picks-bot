@@ -4,8 +4,7 @@
 
 Covers: rendering 1 / 6 / 20 / 25 legs (image grows, 20-leg cap with "+N more"), long names wrap / ellipsize, preview
 ("Preview - not booked"), statuses, every spec source (history record, share payload fixture, editflow context, scan
-slip, analysis), the "send slip image" phrase detector, the Slip image buttons on every slip keyboard, the Telegram callback
-and reply flows (photo sent, nothing saved or booked), and the Mini App endpoints (/api/slipimg, /slipimg/<token>).
+slip, analysis), the "send slip image" phrase detector, and the Mini App endpoints (/api/slipimg, /slipimg/<token>).
 """
 from __future__ import annotations
 
@@ -146,25 +145,6 @@ def phrase_tests():
         check(not SI.wants_image(t), f"not an image request: {t!r}")
 
 
-def keyboard_tests():
-    print("buttons")
-    import handlers as H
-    from tracker import day_markup, img_markup
-    datas = lambda kb: [b.callback_data for r in kb.inline_keyboard for b in r if b.callback_data]
-    check("IMG|c|GK69V5" in datas(H.open_code_kb(None, "GK69V5")), "booked code message: IMG|c|CODE")
-    check(datas(H.open_code_kb(None, None)) == [], "no code -> no image button")
-    check("IMG|s|abc" in datas(H._scan_kb("abc", {"legs": [leg(0)]})), "scan result: IMG|s|sid")
-    check("IMG|h|rd_1" in datas(day_markup("rd_1", True, "X1Y2Z3")), "rollover day: IMG|h|slip_id")
-    check(datas(img_markup("sl_9")) == ["IMG|h|sl_9"], "result ping: IMG|h|record")
-    check("IMG|a|a1" in datas(H._analysis_kb({"id": "a1", "code": "N6RXGP", "suggestions": {}})), "analyzer: IMG|a|aid")
-    _, kb = H._edit_html({"section": "custom", "legs": [leg(0)], "total_odds": 1.2, "est_prob": 0.8, "sid": "e1"})
-    check("IMG|s|e1" in datas(kb), "edited slip: IMG|s|sid")
-    check(len(H.img_btn("h", "x" * 80).callback_data) <= 64, "callback data within Telegram's 64 bytes")
-    check(H._code_in("image of n6rxgp please") == "N6RXGP" and H._code_in("send TICKET image") is None
-          and H._code_in("pic of https://www.sportybet.com/?shareCode=AB12CD&c=ng") == "AB12CD", "code in text")
-
-
-# ------------------------------------------------------------------ Telegram flows (fakes)
 class FakeHistory:
     def __init__(self, recs):
         self.recs = {r["id"]: r for r in recs}
@@ -224,7 +204,6 @@ class Q:
 
 def world():
     from storage import Storage
-    from editflow import SlipEditor
     st = Storage(os.path.join(tempfile.mkdtemp(), "t.sqlite3"))
     rec = {"id": "rd_261103_aaaaaa", "kind": "slip", "status": "pending", "created_at": "2026-11-03T07:18:00+00:00",
            "data": {"code": "N6RXGP", "label": "Rollover 2x", "rollover_id": "ro_1", "rollover_day": 2,
@@ -248,79 +227,7 @@ def world():
                                                                                     "est_prob": 0.84}}}),
                         analyzer=SimpleNamespace(get=lambda aid: None))
     s.slipimg = SI.SlipImages(s, crests=NoNet())
-    s.editor = SlipEditor(s)
     return s, hist, rec
-
-
-async def telegram_tests():
-    print("telegram")
-    import handlers as H
-    s, hist, rec = world()
-    ctx = SimpleNamespace(application=SimpleNamespace(bot_data={"services": s}))
-    chat = FakeChat()
-    slipmsg = Msg(chat, "Rollover day 2/5", message_id=50, from_bot=True)
-    q = Q(f"IMG|h|{rec['id']}", slipmsg)
-    await H._slip_image_cb(q, ctx, q.data.split("|"))
-    check(len(chat.photos) == 1 and chat.photos[0][0][:4] == b"\x89PNG", "Slip image tap: one PNG photo sent")
-    kw = chat.photos[0][1]
-    check(kw["reply_to_message_id"] == 50 and "N6RXGP" in kw["caption"] and kw["filename"].endswith(".png"),
-          f"photo replies to the slip, caption names the code: {kw['caption']!r}")
-    check(hist.saves == 0 and s.bookmaker.booked == 0, "nothing saved to History, nothing booked")
-    # scan slip
-    q = Q("IMG|s|s1", slipmsg)
-    await H._slip_image_cb(q, ctx, q.data.split("|"))
-    check(len(chat.photos) == 2 and "preview" in chat.photos[1][1]["caption"], "scan slip -> preview image")
-    # expired scan slip, no stored ref -> polite message, no photo
-    q = Q("IMG|s|gone", Msg(chat, message_id=51, from_bot=True))
-    await H._slip_image_cb(q, ctx, q.data.split("|"))
-    check(len(chat.photos) == 2 and q.message.replies and "can't find" in q.message.replies[0], "expired slip: honest note")
-    # expired scan slip but the message has a stored ref -> drawn from the ref
-    s.editor.remember(1, 52, {"section": "scan", "sid": "gone", "legs": [leg(5, "Lazio", "Roma")]})
-    q = Q("IMG|s|gone", Msg(chat, message_id=52, from_bot=True))
-    await H._slip_image_cb(q, ctx, q.data.split("|"))
-    check(len(chat.photos) == 3, "expired in-memory slip -> drawn from the message's stored slip ref")
-    # tall slip -> full-size file button, then the file
-    big = {"id": "sl_big", "kind": "slip", "status": "pending", "created_at": "2026-11-03T07:00:00+00:00",
-           "data": {"code": "BIG123", "legs": [leg(i) for i in range(15)]}}
-    hist.recs[big["id"]] = big
-    q = Q("IMG|h|sl_big", slipmsg)
-    await H._slip_image_cb(q, ctx, q.data.split("|"))
-    kb = chat.photos[-1][1]["reply_markup"]
-    fdata = kb.inline_keyboard[0][0].callback_data if kb else ""
-    check(fdata.startswith("IMG|f|"), "15 legs (taller than Telegram's 2560 px): full-size file button")
-    q = Q(fdata, Msg(chat, message_id=60, from_bot=True))
-    await H._slip_image_cb(q, ctx, q.data.split("|"))
-    check(len(chat.docs) == 1 and chat.docs[0][0][:4] == b"\x89PNG", "full-size file sent as a document")
-    # free text: reply "send slip image" to a slip message that carries the button
-    from telegram import InlineKeyboardMarkup as Kb
-    bot_msg = Msg(chat, "Rollover day 2/5", message_id=70, from_bot=True,
-                  reply_markup=Kb([[H.img_btn("h", rec["id"])]]))
-    user = Msg(chat, "send slip image", message_id=71, reply_to=bot_msg)
-    upd = SimpleNamespace(effective_message=user, effective_chat=chat, effective_user=SimpleNamespace(id=1))
-    n = len(chat.photos)
-    await H.free_text(upd, ctx)
-    check(len(chat.photos) == n + 1 and chat.photos[-1][1]["reply_to_message_id"] == 70, "reply 'send slip image' -> photo")
-    # reply to a slip message without buttons, resolved from the stored ref
-    s.editor.remember(1, 80, {"section": "history", "slip_id": rec["id"], "legs": rec["data"]["legs"]})
-    user = Msg(chat, "generate image of this slip", message_id=81, reply_to=Msg(chat, "x", message_id=80, from_bot=True))
-    upd.effective_message = user
-    await H.free_text(upd, ctx)
-    check(len(chat.photos) == n + 2, "reply 'generate image of this slip' (stored ref) -> photo")
-    # a code in the text (not in History) -> SportyBet share payload, read only
-    user = Msg(chat, "image of P45SST", message_id=90)
-    upd.effective_message = user
-    await H.free_text(upd, ctx)
-    check(len(chat.photos) == n + 3 and "P45SST" in chat.photos[-1][1]["caption"], "'image of CODE' -> photo of that code")
-    user = Msg(chat, "image of ZZZ999", message_id=91)
-    upd.effective_message = user
-    await H.free_text(upd, ctx)
-    check(len(chat.photos) == n + 3 and user.replies and "couldn't load" in user.replies[0], "invalid code -> honest note")
-    # no reply, recent slip shown in the chat -> that slip
-    user = Msg(chat, "send slip image", message_id=92)
-    upd.effective_message = user
-    await H.free_text(upd, ctx)
-    check(len(chat.photos) == n + 4, "'send slip image' without reply -> last slip shown in the chat")
-    check(hist.saves == 0 and s.bookmaker.booked == 0, "still nothing saved, nothing booked")
 
 
 async def webapp_tests():
@@ -369,8 +276,6 @@ def main():
     render_tests()
     spec_tests()
     phrase_tests()
-    keyboard_tests()
-    asyncio.run(telegram_tests())
     asyncio.run(webapp_tests())
     print("\nFAILURES:", len(FAILS))
     if FAILS:

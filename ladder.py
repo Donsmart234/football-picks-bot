@@ -1,7 +1,8 @@
 """Savings ladder (rollover mode): the user's "2odds Rollover template" re-derived for a smaller daily code.
 
-Default since 2026-11-14 (user's choice): a code of 1.50-1.80 total odds a day (plan odds 1.65). The user can set
-another band per plan ("/rollover ladder 1k 1.5-1.8"); plans started before 2026-11-14 keep the original 2.00 band.
+Default since 2026-12-14 (user's choice, "safest games only"): a code of 1.50-2.00 total odds a day (plan odds
+1.75); 1.50-1.80 from 2026-11-14. The user can set another band per plan ("/rollover start 1k 1.5-1.8"); plans keep
+the band they were started with (plans from before 2026-11-14 keep the original 2.00 band).
 
 User's original template (base 1,000, about 2.00 a day; next stake = return minus the day's save), kept for the
 1.90-2.15 band (LEGACY_BAND):
@@ -52,7 +53,7 @@ LEG_MIN_ODDS = float(__import__("os").environ.get("LADDER_LEG_MIN_ODDS") or 1.05
 MIN_STAKE = 100.0
 MAX_STAKE = 100_000_000.0
 DAYS = 16
-DEFAULT_BAND = (1.50, 1.80)       # user's choice 2026-11-14
+DEFAULT_BAND = (1.50, 2.00)       # user's choice 2026-12-14 (1.50-1.80 from 2026-11-14)
 LEGACY_BAND = (1.90, 2.15)        # the original 2.00 ladder (plans started before 2026-11-14 keep it)
 BAND_MIN, BAND_MAX = 1.40, 3.00   # what /rollover ladder ... a-b accepts
 ROLL_SHARE = 0.75                 # share of a return the user's template rolls on (it saves about a quarter)

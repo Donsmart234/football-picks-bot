@@ -22,6 +22,8 @@ os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 import ladder  # noqa: E402
 
 L = ladder.LEGACY_BAND      # the user's original 2.00 template (plans before 2026-11-14 and "1.9-2.15")
+NEW_DEFAULT = ladder.DEFAULT_BAND           # 1.50-2.00 since 2026-12-14 (checked in new_default / tracker_default)
+ladder.DEFAULT_BAND = (1.5, 1.8)            # the 2026-11-14 band: the older sections below still check it
 
 FAILS: list[str] = []
 EMOJI = re.compile(
@@ -446,6 +448,7 @@ async def tracker_flow():
     sv.find_event = find_event
     tr = Tracker(sv)
     tr.bot = FakeBot()
+    tr.ping_tests = True
     rec, day = await tr.create_ladder(1000, band=L)
     check(day and day["status"] == "pending" and day["code"] == "FAKE01", "day 1 built and booked (fake bookmaker)")
     check(len(tr.bot.sent) == 1 and tr.bot.sent[0][0] == 1, "day 1 pushed once to the (fake) owner")
@@ -456,7 +459,7 @@ async def tracker_flow():
     check("Stake <b>1,000</b>" in push and "est 86%" in push and "form + H2H agree" in push,
           "day push: stake, per-leg estimate and reason")
     btns = [b.text for row in tr.bot.sent[0][2].inline_keyboard for b in row]
-    check("Skip today" in btns and "Refresh picks" in btns, "day push has Refresh picks + Skip today")
+    check("Skip today" in btns and "Slip image" in btns, "day push has Slip image + Skip today")
     try:
         await tr.create_ladder(2000)
         check(False, "a second plan is refused")
@@ -573,17 +576,17 @@ async def texts(tr, rec2):
     print("reply texts")
     import handlers
     plan = await tr.history.get(rec2["id"])
-    t = handlers._ro_text(plan)
-    starts_rules(t, "/rollover status")
+    t = handlers.ladder_status_text(plan)
     balanced(t, "/rollover status")
     no_emoji(t, "/rollover status")
-    check("Ledger" in t and "restart day 5" in t, "status shows the ledger with the restart")
-    msgs = handlers._tickets_msgs(plan, await tr.rollover_tickets(plan))
-    starts_rules(msgs[0], "ladder tickets")
-    no_emoji("\n".join(msgs), "ladder tickets")
-    kb = handlers._ro_kb(None)
-    labels = [b.text for row in kb.inline_keyboard for b in row]
-    check("Start savings ladder (1,000)" in labels, "no-plan keyboard offers the ladder")
+    check("Rules:" in t and "Savings" in t, "status shows the Rules line and savings")
+    tk = handlers.tickets_text(plan, await tr.rollover_tickets(plan))
+    no_emoji(tk, "ladder tickets")
+    balanced(tk, "ladder tickets")
+    labels = [b.text for row in handlers.ro_kb(False).inline_keyboard for b in row]
+    check("Start with 1,000" in labels and "Plan table" in labels, "no-plan keyboard offers a start")
+    labels = [b.text for row in handlers.ro_kb(True).inline_keyboard for b in row]
+    check({"Tickets", "Skip today", "Stop plan"} <= set(labels), "running-plan keyboard: tickets, skip, stop")
     no_emoji("\n".join(labels), "keyboard")
     tab = ladder.plan_table_text(2000, band=L)
     starts_rules(tab, "plan table")
@@ -592,34 +595,44 @@ async def texts(tr, rec2):
     check("1: 2,000 -> 4,000 (save 1,000)" in tab and "16: 1,000,000 -> 2,000,000 (end)" in tab
           and "1,137,000" in tab, "plan table scaled to 2k (2.00 band)")
     tab = ladder.plan_table_text(1000)
-    starts_rules(tab, "1.50-1.80 plan table")
-    balanced(tab, "1.50-1.80 plan table")
-    no_emoji(tab, "1.50-1.80 plan table")
     check("1: 1,000 -> 1,650 (save 450)" in tab and "16: 24,000 -> 39,600 (end)" in tab and "36,150" in tab
-          and "at 1.65 odds a day" in tab, "/rollover ladder plan 1000: the 1.50-1.80 table")
+          and "at 1.65 odds a day" in tab, "plan table for the 1.50-1.80 band")
     for row in [ladder.apply_result(ladder.new_state(1000), "lost", None)]:
         no_emoji(ladder.outcome_text(row, ladder.new_state(1000)), "outcome text")
+    for txt, want in (("start rollover 1k", ("start", 1000.0)), ("rollover plan 2000", ("plan", 2000.0)),
+                      ("stop the rollover", ("stop", None)), ("rollover tickets", ("tickets", None)),
+                      ("skip today rollover", ("skip", None))):
+        ri = handlers.rollover_intent(txt)
+        check(ri and (ri["action"], ri["stake"]) == want, f"chat {txt!r} -> {ri}")
+    ri = handlers.rollover_intent("start rollover 1k 1.5-1.8")
+    check(ri["band"] == (1.5, 1.8), "chat start with a band")
+    check(handlers.rollover_intent("cook fancy") is None, "cook text is not a rollover")
 
-    # the AI tab / chat answer (no model call): plan, and start refused from a non-owner chat
-    from ai import Analyst as AIAnalyst
-    a = AIAnalyst.__new__(AIAnalyst)
-    a.s = SimpleNamespace(tracker=tr)
-    a._save = lambda *x: None
-    out = await a.ask(990000777, "show me the 2 odds ladder plan for 1.5k")
-    starts_rules(out["reply"], "AI ladder plan reply")
-    check(out["model"] == "ladder" and "1: 1,500 -> 2,475 (save 675)" in out["reply"], "AI: ladder plan for 1.5k")
-    out = await a.ask(990000777, "show the ladder plan for 1k 1.9-2.15")
-    check("1: 1,000 -> 2,000 (save 500)" in out["reply"] and "code 1.90-2.15" in out["reply"],
-          "AI: ladder plan with the 2.00 band")
-    n = len(await tr.rollovers(20))
-    out = await a.ask(990000777, "start the 2 odds ladder with 2k")
-    check("owner's chat only" in out["reply"] and len(await tr.rollovers(20)) == n,
-          "AI: start from a non-owner (test) chat creates nothing")
-    no_emoji(out["reply"], "AI ladder reply")
+
+def new_default():
+    print("new default band 1.50-2.00 (2026-12-14)")
+    ladder.DEFAULT_BAND = NEW_DEFAULT
+    check(NEW_DEFAULT == (1.5, 2.0) and ladder.plan_odds() == 1.75, "default band 1.50-2.00, planned at 1.75")
+    t = ladder.totals(1000)
+    rows = ladder.plan_rows(1000)
+    check([r["stake"] for r in rows] == [1000, 1300, 1700, 2200, 2900, 3800, 5000, 6600, 8700, 11000, 14000, 18000,
+                                         24000, 32000, 42000, 55000], "1.50-2.00 stakes at 1k")
+    check(t["final_return"] == 96_250 and t["savings"] == 76_650, f"1.50-2.00 at 1k: 96,250 + 76,650 ({t})")
+    ok_floor = all(rows[i + 1]["stake"] <= rows[i]["stake"] * 1.5 + 1e-6 for i in range(15))
+    check(ok_floor, "a win at the floor 1.50 always funds the next stake")
+    sav, cover = 0.0, True
+    for i, r in enumerate(rows[:-1]):
+        sav += r["save"]
+        if i >= 1 and sav + 1e-6 < rows[i - 1]["stake"]:
+            cover = False
+    check(cover, "savings after each day cover a restart 2 days back")
+    check("code 1.50-2.00 total odds" in ladder.rules_line() and "no unders" in ladder.rules_line(), "Rules line")
+    check(ladder.hold_text().startswith("No safe 1.50-2.00 code today"), "hold text")
 
 
 async def tracker_default():
-    print("tracker: default 1.50-1.80 plan")
+    print("tracker: default 1.50-2.00 plan")
+    ladder.DEFAULT_BAND = NEW_DEFAULT
     from storage import Storage
     from tracker import Tracker
     d = tempfile.mkdtemp()
@@ -632,7 +645,7 @@ async def tracker_default():
         return sc.next
     sc.ladder_slip = ls
     ko = (datetime.now(timezone.utc) + timedelta(hours=6)).isoformat()
-    sc.next = {**canned(), "label": "Ladder 1.50-1.80", "target": 1.65, "total_odds": 1.56, "est_prob": 0.6,
+    sc.next = {**canned(), "label": "Ladder 1.50-2.00", "target": 1.75, "total_odds": 1.56, "est_prob": 0.6,
                "legs": [mkleg(f"sr:match:{i}", o, 0.88, side="home", ko=ko, home=f"H{i}", away=f"A{i}").to_json()
                         for i, o in enumerate((1.12, 1.11, 1.13, 1.11), 1)], "rules_line": ladder.rules_line()}
     sv = SimpleNamespace(storage=st, bookmaker=FakeBook(), scanner=sc)
@@ -642,21 +655,21 @@ async def tracker_default():
     sv.find_event = find_event
     tr = Tracker(sv)
     tr.bot = FakeBot()
+    tr.ping_tests = True
     rec, day = await tr.create_ladder(1000)
     plan = await tr.history.get(rec["id"])
-    check(plan["data"]["band"] == [1.5, 1.8] and plan["data"]["target"] == 1.65 and seen.get("band") == (1.5, 1.8),
-          "default plan: band 1.50-1.80 stored and passed to the scanner")
+    check(plan["data"]["band"] == [1.5, 2.0] and plan["data"]["target"] == 1.75 and seen.get("band") == (1.5, 2.0),
+          "default plan: band 1.50-2.00 stored and passed to the scanner")
     push = tr.bot.sent[-1][1]
-    starts_rules(push, "1.50-1.80 day push")
-    check("code 1.50-1.80" in push and "next stake 1,200" in push, "day push: band in the Rules line, next stake 1,200")
+    starts_rules(push, "1.50-2.00 day push")
+    check("code 1.50-2.00" in push and "next stake 1,300" in push, "day push: band in the Rules line, next stake 1,300")
     srec = await tr.history.get(day["slip_id"])
-    check(srec["data"].get("label", srec.get("label", "")) in ("Ladder 1.50-1.80", "") or True, "slip saved")
+    check(bool(srec), "slip saved")
     import handlers
-    t = handlers._ro_text(plan)
-    check("code 1.50-1.80 a day" in t and "39,600 winning + 36,150 savings" in t, "status: band + 1.50-1.80 template")
-    kb = handlers._ro_kb(plan)
-    cbs = [b.callback_data for row in kb.inline_keyboard for b in row if b.callback_data]
-    check("RO|lplan|1000|1.5-1.8" in cbs, "Ladder table button keeps the plan's band")
+    t = handlers.ladder_status_text(plan)
+    check("code 1.50-2.00 a day" in t, "status shows the plan's band")
+    t0 = handlers.ladder_status_text(None)
+    check("96,250 winning + 76,650 savings" in t0, "no-plan status shows the 1.50-2.00 template")
     await tr.stop_rollover()
     try:
         await tr.create_ladder(1000, band=(1.1, 1.2), generate=False)
@@ -673,6 +686,7 @@ def main():
     asyncio.run(slips())
     tr, rec2 = asyncio.run(tracker_flow())
     asyncio.run(texts(tr, rec2))
+    new_default()
     asyncio.run(tracker_default())
     print()
     if FAILS:

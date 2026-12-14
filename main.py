@@ -16,9 +16,7 @@ from telegram.request import HTTPXRequest
 
 import config
 import handlers
-from editflow import SlipEditor
-from ai import Analyst
-from analyzer import Analyzer
+from chatlog import ChatLog
 from services import Services
 from tracker import Tracker
 from slipimg import SlipImages
@@ -49,10 +47,8 @@ def build_app(webhook: bool) -> Application:
         builder = builder.updater(None)
     app = builder.build()
     services = Services()
-    services.ai = Analyst(services)
     services.tracker = Tracker(services)
-    services.analyzer = Analyzer(services)
-    services.editor = SlipEditor(services)
+    services.chatlog = ChatLog(services.tracker.history)
     services.slipimg = SlipImages(services)
     app.bot_data["services"] = services
     handlers.register(app)
@@ -66,11 +62,10 @@ async def run() -> None:
     app = build_app(webhook)
     services: Services = app.bot_data["services"]
     log.info("Stats: Sportradar feed (free) + %s", "API-Football fallback" if services.stats.enabled else "no fallback")
-    log.info("AI analyst: %s", "Gemini" if services.ai.enabled else "disabled (GEMINI_API_KEY unset)")
     log.info("Owner: %s", "fixed by OWNER_TELEGRAM_ID" if config.OWNER_TELEGRAM_ID else
              ("claimed" if services.storage.get_owner() else "unclaimed – first /start becomes owner"))
 
-    web_app = web.Application(client_max_size=10 * 1024 ** 2)   # Mini App image uploads (base64, <= 5 MB)
+    web_app = web.Application(client_max_size=1024 ** 2)
     web_app.router.add_get("/health", health)
     web_app.router.add_get("/", health)
 
@@ -124,8 +119,6 @@ async def run() -> None:
         log.info("Polling mode")
 
     services.tracker.start(app.bot)   # result tracker + rollover morning job (needs the bot to ping the owner)
-    import draw5book                  # learns when SportyBet opens the 5-minute draw line (no messages sent)
-    d5_watch = asyncio.create_task(draw5book.watch(services))
     log.info("History store: %s", services.tracker.history.backend)
 
     stop = asyncio.Event()
@@ -143,8 +136,6 @@ async def run() -> None:
     await app.stop()
     if runner:
         await runner.cleanup()
-    await services.ai.aclose()
-    d5_watch.cancel()
     await services.tracker.aclose()
     await services.slipimg.aclose()
     await services.aclose()

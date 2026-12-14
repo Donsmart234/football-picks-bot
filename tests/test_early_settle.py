@@ -159,6 +159,7 @@ def make_tracker(scanner=None):
     tr = T.Tracker(FakeServices(st, scanner))
     tr.results = FakeResults()
     tr.bot = FakeBot()
+    tr.ping_tests = True
     return tr
 
 

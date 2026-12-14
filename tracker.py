@@ -1,4 +1,4 @@
-"""History recording, result tracking, owner pings and rollover plans.
+"""History recording, result tracking, owner pings and the rollover (savings ladder).
 
 - Every booked code (chat /scan + Book, /book, AI build_booking_code, Mini App book, rollover days) is saved as a
   'slip' record in the durable history (history.py).
@@ -55,6 +55,7 @@ class Tracker:
         self.autobook = True
         self.live_now = 0
         self._previews: dict[str, dict] = {}
+        self.ping_tests = False
 
     # ---- lifecycle ---------------------------------------------------------
     def start(self, bot) -> None:
@@ -82,20 +83,18 @@ class Tracker:
         return config.OWNER_TELEGRAM_ID or self.s.storage.get_owner()
 
     async def send(self, text: str, test: bool = False, markup=None, ref: dict | None = None) -> bool:
-        """ref: slip reference stored under the sent message id, so a reply to it edits that slip (editflow.py)."""
-        if not self.bot or not self.owner():
+        """One owner ping. Test records don't ping the owner chat (ping_tests is only switched on by offline tests
+        with a fake bot)."""
+        if not self.bot or not self.owner() or (test and not self.ping_tests):
             return False
         if test:
             text = "<b>TEST</b> (tracker check, not a real result)\n" + text
         try:
             msg = await self.bot.send_message(self.owner(), text[:4096], parse_mode=ParseMode.HTML,
                                               disable_web_page_preview=True, reply_markup=markup)
-            ed = getattr(self.s, "editor", None)
-            if ref and ed is not None and getattr(msg, "message_id", None):
-                try:
-                    ed.remember(self.owner(), msg.message_id, ref)
-                except Exception as exc:
-                    log.warning("slip ref save failed: %s", exc)
+            log_ = getattr(self.s, "chatlog", None)
+            if log_ is not None and getattr(msg, "message_id", None):
+                await log_.add(self.owner(), msg.message_id)
             return True
         except Exception as exc:
             log.warning("owner ping failed: %s", exc.__class__.__name__)
@@ -905,11 +904,9 @@ def day_markup(slip_id: str, booked: bool, code: str | None = None):
     from bookmakers import sportybet_share_url
     rows = []
     if code:
-        rows.append([Btn(f"Open {code} in SportyBet", url=sportybet_share_url(code))])
+        rows.append([Btn("Open in SportyBet", url=sportybet_share_url(code))])
     if not booked:
-        rows.append([Btn("Book this day on SportyBet", callback_data=f"HB|{slip_id}")])
-    rows.append([Btn("Refresh picks", callback_data=f"RF|{slip_id}"),
-                 Btn("Different picks", callback_data=f"RF|{slip_id}|x")])
+        rows.append([Btn("Book this day", callback_data=f"HB|{slip_id}")])
     rows.append([Btn("Slip image", callback_data=f"IMG|h|{slip_id}"[:64]), Btn("Skip today", callback_data="RO|skip")])
     return Kb(rows)
 

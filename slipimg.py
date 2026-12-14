@@ -299,7 +299,7 @@ def spec_from_slip(sl: dict, code: str = "") -> dict:
 
 def spec_from_share(code: str, data: dict, label: str = "") -> dict:
     """A SportyBet share payload (/orders/share/<code>), read only."""
-    from analyzer import parse_share
+    from sharecode import parse_share
     legs = parse_share(data)
     return make_spec(legs, code, None, None, label or "Booking code")
 
