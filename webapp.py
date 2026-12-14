@@ -614,6 +614,7 @@ class MiniApp:
             out["sportradar_ok"] = bool(form and form.ok)
             out["detail_s"] = round(time.time() - t, 2)
         out["sportradar_failures"] = self.s.sr.failures
+        out["sportybet_rate_limited"] = getattr(self.s.bookmaker, "rate_limited", None)
         tr = getattr(self.s, "tracker", None)
         if tr:
             out["history_backend"] = tr.history.backend

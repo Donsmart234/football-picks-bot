@@ -641,6 +641,9 @@ class Cooker:
             notes.append(f"{wide_n} leg{'s' if wide_n > 1 else ''} from wider leagues (top leagues ran short).")
         if req.team_words and not team_hits:
             notes.append("No team in the window matched: " + ", ".join(req.team_words) + " (ignored).")
+        if failed.get("SportyBet didn't answer"):
+            n_sk = failed["SportyBet didn't answer"]
+            notes.append(f"{n_sk} matches skipped: SportyBet didn't answer (busy / rate limit).")
         fancy_n = sum(1 for l in legs if l.group == FANCY)
         if req.mode == "fancy" and legs:
             notes.append(f"Fancy legs: {fancy_n} of {len(legs)}.")

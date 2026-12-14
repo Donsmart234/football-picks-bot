@@ -87,6 +87,14 @@ class BookingError(RuntimeError):
     pass
 
 
+class RateLimited(RuntimeError):
+    """SportyBet answered bizCode 19411 'Rate limit exceeded' (seen through the shared relay, Dec 2026)."""
+
+
+def _rate_limited(payload) -> bool:
+    return isinstance(payload, dict) and str(payload.get("bizCode")) == "19411"
+
+
 # SportyBet's own share link for a booking code (the format SportyBet posts itself). www.sportybet.com is an
 # app-claimed domain: its apple-app-site-association lists "/" + ?shareCode=*&c=xx as "Open share code" for the iOS
 # app (7423W9V4WF.com.sportybet.SportyBet) and its assetlinks.json verifies com.sportybet.android(.gp) on Android, so
@@ -176,7 +184,39 @@ class SportyBetNG(BookmakerAdapter):
         self._cache_seconds = cache_seconds
         self._locks: dict[int, asyncio.Lock] = {}
         self._mk_cache: dict[str, tuple[float, list[dict]]] = {}
-        self._mk_sem = asyncio.Semaphore(6)
+        self._mk_sem = asyncio.Semaphore(3)
+        self._pace_lock = asyncio.Lock()
+        self._next_at = 0.0
+        self.rate_limited = 0          # 19411 answers seen (diag)
+
+    async def _pace(self, gap: float = 0.35) -> None:
+        """Space SportyBet calls out (the relay's egress is shared and SportyBet rate-limits it)."""
+        async with self._pace_lock:
+            now = time.monotonic()
+            wait = self._next_at - now
+            self._next_at = max(now, self._next_at) + gap
+        if wait > 0:
+            await asyncio.sleep(wait)
+
+    async def _get_json(self, path: str, params: dict | None = None, tries: int = 4) -> dict:
+        """GET with pacing and backoff on 19411 rate limits. Raises RateLimited when it never clears."""
+        delay = 2.5
+        for attempt in range(tries):
+            await self._pace()
+            url, q = self._url(path, params)
+            r = await self._client.get(url, params=q)
+            self._check(r)
+            body = r.json()
+            if not _rate_limited(body):
+                return body if isinstance(body, dict) else {}
+            self.rate_limited += 1
+            if attempt < tries - 1:
+                log.info("%s rate limited on %s, retry in %.1fs", self.BRAND, path.split("/")[-1], delay)
+                await asyncio.sleep(delay)
+                async with self._pace_lock:
+                    self._next_at = max(self._next_at, time.monotonic() + 1.0)
+                delay *= 2
+        raise RateLimited(f"{self.BRAND} rate limit")
 
     def _default_relay(self) -> str:
         return config.SPORTYBET_RELAY_URL
@@ -210,12 +250,9 @@ class SportyBetNG(BookmakerAdapter):
         }
         for attempt in range(2):  # at most one retry
             try:
-                url, q = self._url("/factsCenter/pcUpcomingEvents", params)
-                r = await self._client.get(url, params=q)
-                self._check(r)
-                body = r.json()
+                body = await self._get_json("/factsCenter/pcUpcomingEvents", params)
                 return body.get("data") or {}
-            except (httpx.HTTPError, ValueError) as exc:
+            except (httpx.HTTPError, ValueError, RateLimited) as exc:
                 if attempt == 1:
                     raise
                 log.warning("%s page %s failed (%s), retrying once", self.BRAND, page, exc)
@@ -306,7 +343,8 @@ class SportyBetNG(BookmakerAdapter):
                 self._extract(data, seen, events)
             events.sort(key=lambda e: (e.start, e.league_full, e.home))
             log.info("%s: %d events (totalNum=%d, %d pages, %dh)", self.BRAND, len(events), total, pages, hours)
-            self._cache[key] = (time.time(), events)
+            if events:
+                self._cache[key] = (time.time(), events)
             return events
 
     @staticmethod
@@ -338,11 +376,9 @@ class SportyBetNG(BookmakerAdapter):
     async def _event_raw(self, event_id: str) -> dict | None:
         async with self._mk_sem:
             try:
-                url, q = self._url("/factsCenter/event", {"eventId": event_id, "productId": 3})
-                r = await self._client.get(url, params=q)
-                self._check(r)
-                return (r.json() or {}).get("data") or {}
-            except (httpx.HTTPError, ValueError) as exc:
+                body = await self._get_json("/factsCenter/event", {"eventId": event_id, "productId": 3})
+                return body.get("data") or {}
+            except (httpx.HTTPError, ValueError, RateLimited) as exc:
                 log.warning("event markets %s failed: %s", event_id, exc.__class__.__name__)
                 return None
 
