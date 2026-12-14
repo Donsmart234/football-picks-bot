@@ -277,8 +277,18 @@ async def engine():
     c.bm.event_markets = orig
     e0.markets = {}
 
-    # quality bar unit
+    # fill: scarce slots -> the higher-odds qualifying leg of a match keeps a long target reachable
     from cook import CLeg
+    ev = c.bm.events[0]
+    by = {f"m{i}": [CLeg(ev, "1", "", "1", 1.10, .9, .9, .9, "standard", "x", "low"),
+                    CLeg(ev, "10", "", "9", 1.40, .8, .8, .8, "standard", "x", "high")] for i in range(20)}
+    picked = Cooker.fill(by, list(by), 500, 1000, 20)
+    tot = math.prod(l.odds for l in picked)
+    check(500 <= tot <= 1000 and len(picked) <= 20, f"fill reaches 500-1000 in <= 20 legs ({tot:.0f}, {len(picked)} legs)")
+    picked = Cooker.fill(by, list(by), 1.15, 1.25, 20)
+    check([l.pick for l in picked] == ["low", "low"], "short target: highest-estimate legs first")
+
+    # quality bar unit
     e = c.bm.events[0]
     fo = await c.form(e)
     leg = CLeg(e, "18", "total=1.5", "12", 1.22, 0.80, 0.60, 0.74, "standard", "Over/Under", "Over 1.5")

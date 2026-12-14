@@ -53,7 +53,8 @@ STATS_TOL = 0.05
 MKT_TOL = 0.03
 MAX_TOP_EVENTS = int(os.environ.get("COOK_MAX_EVENTS") or 60)
 MAX_WIDE_EVENTS = int(os.environ.get("COOK_MAX_WIDE") or 40)
-LEG_ODDS = {"normal": (1.15, 2.60), "fancy": (1.20, 2.60), "mega": (1.12, 2.60), "market": (1.04, 4.00)}
+LEG_ODDS = {"normal": (1.15, 2.60), "fancy": (1.20, 2.60), "mega": (1.15, 2.60), "market": (1.04, 4.00)}
+# mega: 50 legs at 1.15 = 1,083, so a leg below 1.15 can't help a 50-leg ticket reach 500-1000
 MAX_LEGS = {"normal": 14, "fancy": 22, "mega": 50, "market": 50}
 STANDARD_SHARE = 0.4            # fancy cook: at most this share of standard legs
 SB_MAX = 50                     # SportyBet's betslip maximum
@@ -261,10 +262,14 @@ class Cooker:
     async def window_events(self, req: CookRequest) -> list[Event]:
         """Events in the window WITH every cook market line (the list endpoint returns the requested markets, checked
         2026-12-14: one paged call instead of one 1-2 MB event page per match, which SportyBet rate-limits)."""
-        try:
-            evs = await self.bm.list_events(self._hours(req.end), market_ids=MARKET_IDS)
-        except TypeError:                       # adapters without market_ids (tests)
-            evs = await self.bm.list_events(self._hours(req.end))
+        hours = self._hours(req.end)
+        cached = getattr(self.bm, "cached_events", None)
+        evs = cached(hours, MARKET_IDS) if callable(cached) else None
+        if evs is None:
+            try:
+                evs = await self.bm.list_events(hours, market_ids=MARKET_IDS)
+            except TypeError:                   # adapters without market_ids (tests)
+                evs = await self.bm.list_events(hours)
         soon = datetime.now(timezone.utc) + timedelta(minutes=5)
         start = max(req.start or soon, soon)
         return [e for e in evs if start < e.start <= req.end and not _EXCLUDE.search(f"{e.league_full} {e.home} {e.away}")]
@@ -507,9 +512,13 @@ class Cooker:
     @staticmethod
     def fill(by_match: dict[str, list[CLeg]], order: list[str], lo: float | None, hi: float | None, max_legs: int,
              allow=lambda l: True) -> list[CLeg]:
+        """Walk the matches in rank order; in each take the highest-estimate qualifying leg that keeps the total under
+        hi. When the slots / matches left are scarce for the target, take that match's leg whose odds keep the target
+        reachable (still a qualifying leg; never a weaker one), so a long ticket isn't filled with 1.10s it can't use."""
         chosen: list[CLeg] = []
         prod = 1.0
-        for eid in order:
+        usable = [eid for eid in order if any(allow(l) for l in by_match.get(eid, []))]
+        for k, eid in enumerate(usable):
             if len(chosen) >= max_legs:
                 break
             legs = [l for l in by_match.get(eid, []) if allow(l)]
@@ -518,6 +527,12 @@ class Cooker:
             if not legs:
                 continue
             l = legs[0]
+            if lo is not None:
+                slots = min(max_legs - len(chosen), len(usable) - k)
+                need = (lo / prod) ** (1 / slots) if slots > 0 and prod < lo else 1.0
+                if l.odds + 1e-9 < need:
+                    up = [x for x in legs if x.odds + 1e-9 >= need]
+                    l = up[0] if up else max(legs, key=lambda x: (x.odds, x.est))
             chosen.append(l)
             prod *= l.odds
             if lo is not None and prod + 1e-9 >= lo:

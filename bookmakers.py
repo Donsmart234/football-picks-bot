@@ -256,7 +256,7 @@ class SportyBetNG(BookmakerAdapter):
                 if attempt == 1:
                     raise
                 log.warning("%s page %s failed (%s), retrying once", self.BRAND, page, exc)
-                await asyncio.sleep(1.5)
+                await asyncio.sleep(8 if isinstance(exc, RateLimited) else 1.5)
         return {}
 
     @staticmethod
@@ -309,6 +309,18 @@ class SportyBetNG(BookmakerAdapter):
                 except Exception as exc:  # malformed event: skip it, keep the rest
                     log.debug("skip event %s: %s", eid, exc)
         return n
+
+    def cached_events(self, hours: int, market_ids: str | None = None, max_age: float | None = None) -> list[Event] | None:
+        """A fresh cached list (same market ids) that covers at least `hours`, or None. Lets a 'today' cook reuse the
+        48 h list instead of another paged call SportyBet may rate-limit."""
+        max_age = self._cache_seconds if max_age is None else max_age
+        best = None
+        for key, (ts, evs) in self._cache.items():
+            h, mids = (key, None) if isinstance(key, int) else key
+            if mids == market_ids and h >= hours and time.time() - ts < max_age and evs:
+                if best is None or h < best[0]:
+                    best = (h, evs)
+        return best[1] if best else None
 
     async def list_events(self, hours: int = 24, market_ids: str | None = None) -> list[Event]:
         """Upcoming events with the main markets (default) or the given comma-separated market ids, e.g.
