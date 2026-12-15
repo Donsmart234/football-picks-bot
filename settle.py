@@ -599,6 +599,18 @@ def early_settle(leg: dict, r: MatchResult) -> tuple[str, str] | None:
             past = r.phase in ("ht", "2h") or (r.minute is not None and r.minute >= n + 2)
             if n and past and (i, j) == (0, 0):
                 out = {"1": "lost", "2": "won", "3": "lost"}.get(leg.get("outcome_id", ""))
+        elif mid in ("56", "57") and r.phase in ("ht", "2h") and r.ht is not None:
+            # score in both halves: a side that blanked the 1st half can't do it (No won / Yes lost); one that scored
+            # in the 1st half and again in the 2nd has done it (Yes won / No lost)
+            k = 0 if mid == "56" else 1
+            h1 = r.ht[k]
+            h2 = (i, j)[k] - h1
+            o = leg.get("outcome_id", "")
+            if h1 == 0:
+                out = {"76": "won", "74": "lost"}.get(o)
+                tag = f"(HT {r.ht[0]}-{r.ht[1]})"
+            elif r.phase == "2h" and h2 > 0:
+                out = {"74": "won", "76": "lost"}.get(o)
         elif mid in FAMILIES:
             fam = FAMILIES[mid]
             o, spec = leg.get("outcome_id", ""), leg.get("specifier") or ""

@@ -60,7 +60,7 @@ STANDARD_SHARE = 0.4            # fancy cook: at most this share of standard leg
 SB_MAX = 50                     # SportyBet's betslip maximum
 NEAREST_LONG_HOURS = int(os.environ.get("COOK_NEAREST_HOURS") or 1440)   # 60 days: second look for a competition's next game
 _EXCLUDE = re.compile(r"simulated|\bsrl\b|esoccer|e-football|virtual|ebattle|friendl|\bwomen|\bu-?(1[5-9]|2[0-3])\b|"
-                      r"reserve|youth|amateur", re.I)
+                      r"reserve|youth|amateur|primavera|\bu-?20\b|\bu-?19\b|youth league|next pro", re.I)
 STD_KIND = {"1": "1x2", "10": "dc", "11": "dnb", "18": "total", "19": "team_total", "20": "team_total", "29": "btts",
             "16": "other"}
 # blowout guard (user's rule 2026-12-15, after "Lead by 3: No" lost on Atalanta 3-0 Genoa and Volendam 4-0 Eindhoven):
@@ -77,6 +77,12 @@ RUN3_MAX = float(os.environ.get("COOK_RUN3_MAX") or 0.25)
 WBH_MAX = float(os.environ.get("COOK_WBH_MAX") or 0.20)
 RUN3_NO = {"60020": "any", "60021": "home", "60022": "away"}
 WBH_NO = {"48": "home", "49": "away"}
+# "Score in both halves: No" (56/57) is a goal under (never used unless the user asks for unders). When unders are
+# allowed it's out against the scoring side (L4A9LB, 2026-12-15: Gokulam scored in both halves): 1X2 under FAV_PRICE,
+# the model gives it both halves over SBH_MAX, or it scored in both halves in SBH_REC_MAX+ of its last 10
+SBH_MAX = float(os.environ.get("COOK_SBH_MAX") or 0.22)
+SBH_REC_MAX = int(os.environ.get("COOK_SBH_REC_MAX") or 4)
+SBH_NO = {"56": "home", "57": "away"}
 REUSE = re.compile(r"\b(reuse|same)\s+(games?|matches|fixtures)\b|\ballow\s+repeats?\b", re.I)
 NON_DOMESTIC = {7, 679, 34480} | {ut for ut, row in leagues.TOP_LEAGUES.items() if row[2] in ("cup", "national")}
 
@@ -227,6 +233,47 @@ def wbh_problem(mid: str, oid: str, lam, o1: float | None, o3: float | None) -> 
     if p > WBH_MAX + 1e-9:
         return f"goals model gives the {side} side both halves {p:.0%} (over {WBH_MAX:.0%})"
     return ""
+
+
+def sbh_problem(mid: str, oid: str, lam, o1: float | None, o3: float | None, form=None) -> str:
+    """'' = passes. "Score in both halves: No" (56/57) is out when that side is a strong favourite, the model gives it
+    both halves over SBH_MAX, or it scored in both halves in SBH_REC_MAX+ of its last 10 (half-time scores known)."""
+    side = SBH_NO.get(mid)
+    if side is None or oid != "76":
+        return ""
+    if not lam:
+        return "no goals model for the both-halves check"
+    fav = o1 if side == "home" else o3
+    if fav and fav + 1e-9 < FAV_PRICE:
+        return f"strong favourite (1X2 {fav:.2f} under {FAV_PRICE:.2f}): both-halves risk"
+    no = halves_prob(mid, "76", lam[0], lam[1])
+    p = 1 - no if no is not None else 0.0
+    if p > SBH_MAX + 1e-9:
+        return f"goals model gives the {side} side a goal in both halves {p:.0%} (over {SBH_MAX:.0%})"
+    team = getattr(form, side, None) if form else None
+    gs = [g for g in (getattr(team, "games", None) or [])[:10] if g.ht_gf is not None]
+    if len(gs) < 6:
+        return f"too few half-time scores to check both halves ({len(gs)})"
+    n = sum(1 for g in gs if g.ht_gf > 0 and g.gf - g.ht_gf > 0)
+    if n >= SBH_REC_MAX:
+        return f"the {side} side scored in both halves in {n}/{len(gs)} of its last games"
+    return ""
+
+
+def wide_league_problem(e, form) -> str:
+    """League check of a cook leg from the widening step, the ladder's widened scope (safety.wide_problem's league
+    part): another country's first division, or a cup game where both sides play in a first division (each team's
+    home league from its own last-10 games). '' = passes."""
+    if leagues.is_cup(e):
+        if not form or not form.home or not form.away:
+            return "cup game: missing team stats"
+        for team, nm in ((form.home, e.home), (form.away, e.away)):
+            if not leagues.top_flight_utid(safety.home_league(team)):
+                return f"cup game: {nm} isn't a top-flight team"
+        return ""
+    if leagues.is_top(e) or leagues.is_first_division(e):
+        return ""
+    return "not a first division or a cup game between top-flight teams"
 
 
 def away_score_problem(mid: str, oid: str, spec: str, form, home: str, away: str) -> str:
@@ -588,6 +635,10 @@ class Cooker:
         return out
 
     def problem(self, l: CLeg, form, min_p: float, p1=None, p3=None, lam=None, o1=None, o3=None) -> str:
+        if l.wide:
+            wp = wide_league_problem(l.event, form)
+            if wp:
+                return "widened: " + wp
         if l.p_stats is None:
             return "no stats to cross-check" if CATALOGUE[l.market_id].model in ("grid", "halves", "run3", "lead3") \
                 else (l.basis or "no season team stats")
@@ -603,7 +654,8 @@ class Cooker:
                 return "handicap on the weaker side"
         bp = (blowout_problem(l.market_id, l.outcome_id, lam, o1, o3)
               or run3_problem(l.market_id, l.outcome_id, lam, o1, o3)
-              or wbh_problem(l.market_id, l.outcome_id, lam, o1, o3))
+              or wbh_problem(l.market_id, l.outcome_id, lam, o1, o3)
+              or sbh_problem(l.market_id, l.outcome_id, lam, o1, o3, form))
         if bp:
             return bp
         ap = away_score_problem(l.market_id, l.outcome_id, l.specifier, form, l.event.home, l.event.away)
@@ -770,9 +822,12 @@ class Cooker:
                     + (" that aren't already in another live cook slip." if avoided else "."),
                     "request": req.to_json()}
         top = [e for e in events if self.tier(e, named or bool(team_hits)) == "top"]
-        wide = [e for e in events if e not in top]
+        # widening uses the ladder's widened scope (leagues.wide_candidate: other first divisions + cups, whose two
+        # sides are checked against their own leagues in wide_league_problem); first divisions before cups
+        leagues.register_events(events)
+        wide = [e for e in events if e not in top and leagues.wide_candidate(e)]
         top.sort(key=lambda e: e.start)
-        wide.sort(key=lambda e: (-e.market_count, e.start))
+        wide.sort(key=lambda e: (0 if leagues.is_first_division(e) else 1, -e.market_count, e.start))
         top = top[:MAX_TOP_EVENTS]
 
         allr: list[CLeg] = []

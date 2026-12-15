@@ -129,6 +129,9 @@ def std_markets(strong=True):
         mk("900987", [("74", "Yes", 3.4, 0.24), ("76", "No", 1.27, 0.76)]),
         mk("60020", [("74", "Yes", 3.6, 0.22), ("76", "No", 1.25, 0.78)]),
         mk("60302", [("74", "Yes", 4.0, 0.2), ("76", "No", 1.22, 0.80)]),
+        # fancy legs that aren't goal unders (60020 / 60302 No are unders since 2026-12-15)
+        mk("900984", [("74", "Yes", 1.24, 0.80)]),
+        mk("50", [("74", "Yes ({home})", 1.30, 0.77)]),
     ]
 
 
@@ -178,7 +181,7 @@ def world(n_top=8, n_wide=6, thin=(), utid=17, start_h=6):
         top = i < n_top
         hid, aid = f"sr:competitor:{100 + 2 * i}", f"sr:competitor:{101 + 2 * i}"
         e = Event(f"sr:match:{i + 1}", f"Home{i}", f"Away{i}", datetime.now(timezone.utc) + timedelta(hours=start_h + i),
-                  "Premier League" if top else "Lower League", "England" if top else "Elsewhere",
+                  "Premier League" if top else "First Division", "England" if top else "Elsewhere",
                   f"sr:tournament:{utid if top else 9999}", home_id=hid, away_id=aid,
                   category_id="sr:category:1" if top else "sr:category:77", market_count=500 - i)
         events.append(e)
