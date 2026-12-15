@@ -282,8 +282,14 @@ button.row:active { background: var(--surface-press); }
 .stat .v small { font-size: 12px; color: var(--text-3); font-weight: 500; margin-left: 2px; }
 .ticket-actions { padding: var(--s4) var(--s5) var(--s5); }
 .ticket-actions .btn:first-child { margin-top: 0; }
-.ticket-note { margin: 0 var(--s5) var(--s4); padding: var(--s3); border-radius: var(--r-sm); background: var(--amber-soft); color: #FFD08A;
-  font-size: 12.5px; line-height: 1.5; }
+.ticket-note { margin: 0 var(--s5) var(--s4); padding: 0 var(--s3); border-radius: var(--r-sm); background: var(--amber-soft); color: #FFD08A;
+  font-size: 12.5px; line-height: 1.5; border: 1px solid rgba(255, 181, 71, .18); }
+.ticket-note summary { list-style: none; display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); font-weight: 600; cursor: pointer; }
+.ticket-note summary::-webkit-details-marker { display: none; }
+.ticket-note summary span { flex: 1; }
+.ticket-note summary::after { content: "More"; font-size: 12px; color: rgba(255, 208, 138, .75); }
+.ticket-note[open] summary::after { content: "Less"; }
+.ticket-note > div { padding-bottom: var(--s3); color: #F5D7A6; }
 .booked-chip { display: flex; align-items: center; justify-content: center; gap: var(--s2); min-height: var(--tap); margin-top: var(--s2);
   border-radius: var(--r-sm); background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--accent); font-weight: 650; font-size: 14px; }
 
@@ -382,3 +388,10 @@ img.slip { width: 100%; border-radius: var(--r-md); margin-top: var(--s3); borde
 .back { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); font-size: 14px; font-weight: 600; min-height: var(--tap); margin: var(--s1) 0 0 -4px; }
 .press { transition: transform var(--t-fast) var(--ease); }
 .press:active { transform: scale(.98); }
+details.rules { padding: 0 var(--s4); }
+details.rules summary { list-style: none; display: flex; align-items: center; justify-content: space-between; min-height: 48px; cursor: pointer; }
+details.rules summary::-webkit-details-marker { display: none; }
+details.rules summary::after { content: ""; width: 7px; height: 7px; border-right: 1.7px solid var(--text-3); border-bottom: 1.7px solid var(--text-3);
+  transform: rotate(45deg); margin-top: -4px; transition: transform var(--t-med) var(--ease); }
+details.rules[open] summary::after { transform: rotate(225deg); margin-top: 4px; }
+details.rules[open] { padding-bottom: var(--s4); }
