@@ -161,6 +161,29 @@ def settlement():
             if st not in ("won", "lost", "void"):
                 bad.append(f"{mid}/{oid}")
     check(not bad, f"no catalogue market left to a manual check ({bad})")
+    # H4QSX0: Espanyol 1-1 Celta, Celta Under 3.5 bookings with a second-yellow red card. The summary said 3 yellows +
+    # 1 yellow/red for Celta, the timeline 4 yellows + 1 yellow/red (Febas booked twice): booking points from the
+    # timeline per player = 1 + 1 + (1 + 2) + 1 = 6
+    from settle import timeline_bookings
+
+    def card(team, t, name, kind):
+        return {"type": "card", "team": team, "time": t, "card": kind, "player": {"name": name}}
+    evs = [card("away", 25, "Rodriguez", "yellow"), card("home", 48, "Hernandez", "yellow"),
+           card("away", 90, "Moriba", "yellow"), card("away", 90, "Febas", "yellow"),
+           card("home", 90, "Carreras", "yellow"), card("away", 90, "Febas", "yellowred"),
+           card("away", 90, "Jutgla", "yellow"), card("away", 105, "Late", "red")]
+    b = timeline_bookings(evs)
+    check(b == {"ft": (2, 6), "h1": (0, 1)}, f"timeline booking points per player, extra time left out ({b})")
+    r2 = MatchResult(state="ended", status_name="Ended", ft=(1, 1), ht=(1, 0),
+                     cards={"y": (2, 3), "r": (0, 0), "yr": (0, 1), "y_h1": (0, 1), "r_h1": (0, 0)}, bookings_tl=b)
+    st, note = settle_leg({"market_id": "900305", "outcome_id": "31", "specifier": "total=3.5",
+                           "market": "Away Team Total Bookings", "pick": "Celta Under 3.5"}, r2)
+    check(st == "lost" and "timeline" in note, f"Celta Under 3.5 bookings settles: {st} ({note})")
+    r3 = MatchResult(state="ended", status_name="Ended", ft=(1, 1), ht=(1, 0),
+                     cards={"y": (2, 3), "r": (0, 0), "yr": (0, 1), "y_h1": (0, 1), "r_h1": (0, 0)})
+    st3, _ = settle_leg({"market_id": "900305", "outcome_id": "31", "specifier": "total=3.5",
+                         "market": "Away Team Total Bookings", "pick": "x"}, r3)
+    check(st3 == "check", "no timeline card detail: still a manual check, never a guess")
 
 
 def main():

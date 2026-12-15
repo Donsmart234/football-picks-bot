@@ -48,6 +48,9 @@ class MatchResult:
     cards: dict = field(default_factory=dict)     # {"y": (h,a), "r": (h,a), "yr": (h,a), "y_h1": .., "r_h1": ..}
     goals_seq: list | None = None      # "h" / "a" per regular-time goal in order (match_timeline), None = unknown
     pens: int | None = None            # penalties awarded in regular time (match_timeline), None = unknown
+    # booking points from the timeline's card events, per player: yellow 1, red or second-yellow red 2, at most 3
+    # per player (SportyBet / Betradar booking rule; the second yellow itself isn't counted). {"ft": (h,a), "h1": (h,a)}
+    bookings_tl: dict = field(default_factory=dict)
 
     @property
     def score(self) -> str:
@@ -193,6 +196,7 @@ class ResultsClient:
         evs = (tl or {}).get("events") or []
         if not evs or res.ft is None:
             return
+        res.bookings_tl = timeline_bookings(evs)
         seq, last, pens = [], (0, 0), 0
         for e in sorted(evs, key=lambda x: x.get("uts") or 0):
             if e.get("type") == "periodstart" and int(e.get("period") or 0) not in (1, 2, 31):
@@ -213,6 +217,44 @@ class ResultsClient:
         if last == tuple(res.ft):
             res.goals_seq = seq
             res.pens = pens
+
+
+def timeline_bookings(evs: list) -> dict:
+    """Booking points per team from match_timeline card events in regular time (time <= 90 incl. stoppage; extra
+    time cards have time > 90). Per player: yellow 1, red / yellow-red 2, capped at 3. {} when the timeline has no
+    card detail."""
+    pts: dict = {}
+    seen = False
+    for e in evs:
+        if e.get("type") != "card" or e.get("team") not in ("home", "away") or e.get("disabled"):
+            continue
+        try:
+            t = int(e.get("time") or 0)
+        except (TypeError, ValueError):
+            continue
+        if t > 90:
+            continue
+        kind = e.get("card")
+        if kind not in ("yellow", "yellowred", "red"):
+            continue
+        seen = True
+        pl = e.get("player") or {}
+        key = (e["team"], str(pl.get("_id") or pl.get("name") or e.get("_id")))
+        row = pts.setdefault(key, {"y": 0, "r": 0, "h1": 0})
+        if kind == "yellow":
+            row["y"] = 1
+        else:
+            row["r"] = 2
+        if t <= 45:
+            row["h1"] = min(3, row["h1"] + (1 if kind == "yellow" else 2))
+    if not seen:
+        return {}
+    ft, h1 = [0, 0], [0, 0]
+    for (team, _), row in pts.items():
+        i = 0 if team == "home" else 1
+        ft[i] += min(3, row["y"] + row["r"])
+        h1[i] += row["h1"]
+    return {"ft": tuple(ft), "h1": tuple(h1)}
 
 
 # ------------------------------------------------------------------ evaluation
@@ -456,7 +498,11 @@ def settle_leg(leg: dict, r: MatchResult) -> tuple[str, str]:
                 if y is None or rd is None:
                     return "check", "no 1st-half card data"
             if sum(yr):
-                return "check", "second-yellow red card: check SportyBet's settlement"
+                tl = (r.bookings_tl or {}).get(per)
+                if not tl:
+                    return "check", "second-yellow red card: check SportyBet's settlement"
+                h, a = tl                    # per-player booking points from the timeline (summary counts disagree)
+                return _count_market(kind, h, a, leg), f"bookings {h}-{a} (timeline, second-yellow red counted)"
             h, a = y[0] + 2 * rd[0], y[1] + 2 * rd[1]
             out = _count_market(kind, h, a, leg)
             if sum(rd) and kind in ("home", "away") and _count_market(kind, y[0] + rd[0], y[1] + rd[1], leg) != out:
