@@ -58,6 +58,31 @@ def blowout():
     check("no goals model" in cook.blowout_problem("60302", "76", None, 2.3, 3.1), "no xG -> out")
 
 
+def run3_wbh():
+    print("3 in a row / win both halves: No vs the strong side")
+    lam, bal = (2.2, 0.7), (1.25, 1.05)
+    ph, pa = cook.score3(*lam)
+    check(ph > 0.25 and pa < 0.25, f"goals model: home 3+ {ph:.1%}, away 3+ {pa:.1%}")
+    check("strong favourite" in cook.run3_problem("60021", "76", lam, 1.45, 7.0), "60021 home No vs home 1.45: out")
+    check("strong favourite" in cook.run3_problem("60020", "76", (0.8, 2.0), 6.0, 1.55), "60020 any No vs away 1.55: out")
+    check("strong favourite" in cook.run3_problem("60022", "76", (0.8, 2.0), 6.0, 1.55), "60022 away No vs away 1.55: out")
+    check(cook.run3_problem("60022", "76", lam, 1.45, 7.0) == "", "60022 away No, home favourite, weak away xG: allowed")
+    check("goals model" in cook.run3_problem("60021", "76", (2.0, 0.9), 1.80, 4.2), "home 3+ over 25% at 1.80: out")
+    check(cook.run3_problem("60020", "76", bal, 2.3, 3.1) == "", "60020 No in a balanced game: allowed")
+    check(cook.run3_problem("60020", "74", lam, 1.45, 7.0) == "", "Yes outcome not touched")
+    check("no goals model" in cook.run3_problem("60020", "76", None, 2.3, 3.1), "no xG -> out")
+    check("strong favourite" in cook.wbh_problem("48", "76", lam, 1.45, 7.0), "48 home WBH No vs home 1.45: out")
+    check("strong favourite" in cook.wbh_problem("49", "76", (0.8, 2.0), 6.0, 1.55), "49 away WBH No vs away 1.55: out")
+    check(cook.wbh_problem("49", "76", lam, 1.45, 7.0) == "", "49 away WBH No, home favourite: allowed")
+    from fancy_markets import halves_prob
+    pw = 1 - halves_prob("48", "76", 2.2, 0.8)
+    check(pw > 0.20, f"model: home wins both halves {pw:.1%} at xG 2.2-0.8")
+    check("goals model" in cook.wbh_problem("48", "76", (2.2, 0.8), 1.75, 4.5), "WBH over 20% at 1.75: out")
+    check(cook.wbh_problem("48", "76", bal, 2.3, 3.1) == "", "48 No in a balanced game: allowed")
+    check(cook.wbh_problem("48", "74", lam, 1.45, 7.0) == "", "Yes outcome not touched")
+    check(cook.wbh_problem("50", "76", lam, 1.45, 7.0) == "", "win either half not touched")
+
+
 def away_scorer():
     print("away team to score (Tottenham Over 0.5 at Hull)")
     # Tottenham's away games: blank in 3 of 5; Hull at home: clean sheets in 3 of 5
@@ -188,6 +213,7 @@ def settlement():
 
 def main():
     blowout()
+    run3_wbh()
     away_scorer()
     asyncio.run(avoid())
     asyncio.run(test_cooks())

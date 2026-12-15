@@ -42,8 +42,8 @@ import model
 import safety
 from bookmakers import BookingError, Event, Selection
 from cookparse import CookRequest, describe
-from fancy_markets import (CATALOGUE, FANCY, MARKET_IDS, STANDARD, Grid, count_prob, grid_prob, is_fancy, line_of,
-                           pick_label, usable_spec)
+from fancy_markets import (CATALOGUE, FANCY, MARKET_IDS, STANDARD, Grid, count_prob, grid_prob, halves_prob, is_fancy,
+                           line_of, pick_label, usable_spec)
 
 log = logging.getLogger(__name__)
 TZ = ZoneInfo(config.LOCAL_TZ)
@@ -70,6 +70,13 @@ FAV_PRICE = float(os.environ.get("COOK_FAV_PRICE") or 1.70)
 MARGIN3_MAX = float(os.environ.get("COOK_MARGIN3_MAX") or 0.12)
 # market id -> the side whose big win beats the "No" ("any" = either side)
 BLOWOUT_NO = {"60302": "any", "60305": "home", "60308": "away", "31": "home", "32": "away", "33": "home", "34": "away"}
+# same guard for "3 goals in a row: No" (60020/1/2) and "Win both halves: No" (48/49) against the strong side (user's
+# rule 2026-12-15): out when that side is under FAV_PRICE in 1X2, or the model gives it 3+ goals over RUN3_MAX /
+# winning both halves over WBH_MAX
+RUN3_MAX = float(os.environ.get("COOK_RUN3_MAX") or 0.25)
+WBH_MAX = float(os.environ.get("COOK_WBH_MAX") or 0.20)
+RUN3_NO = {"60020": "any", "60021": "home", "60022": "away"}
+WBH_NO = {"48": "home", "49": "away"}
 REUSE = re.compile(r"\b(reuse|same)\s+(games?|matches|fixtures)\b|\ballow\s+repeats?\b", re.I)
 NON_DOMESTIC = {7, 679, 34480} | {ut for ut, row in leagues.TOP_LEAGUES.items() if row[2] in ("cup", "national")}
 
@@ -174,6 +181,51 @@ def blowout_problem(mid: str, oid: str, lam, o1: float | None, o3: float | None)
         return f"strong favourite (1X2 {fav:.2f} under {FAV_PRICE:.2f}): blowout risk"
     if p3 > MARGIN3_MAX + 1e-9:
         return f"goals model gives {who} {p3:.0%} (over {MARGIN3_MAX:.0%})"
+    return ""
+
+
+def score3(lh: float, la: float) -> tuple[float, float]:
+    """(P(home scores 3+), P(away scores 3+)) from the Poisson goals grid on both teams' xG."""
+    g = Grid(lh, la, model.rho())
+    return g.prob(lambda i, j: i >= 3), g.prob(lambda i, j: j >= 3)
+
+
+def run3_problem(mid: str, oid: str, lam, o1: float | None, o3: float | None) -> str:
+    """'' = passes. "3 goals in a row: No" is out against a strong favourite or a side likely to score 3+.
+    'any' checks both sides (either one scoring 3 in a row beats the No)."""
+    side = RUN3_NO.get(mid)
+    if side is None or oid != "76":
+        return ""
+    if not lam:
+        return "no goals model for the 3-in-a-row check"
+    ph, pa = score3(lam[0], lam[1])
+    sides = ("home", "away") if side == "any" else (side,)
+    for sd in sides:
+        fav = o1 if sd == "home" else o3
+        if fav and fav + 1e-9 < FAV_PRICE:
+            return f"strong favourite (1X2 {fav:.2f} under {FAV_PRICE:.2f}): 3-in-a-row risk"
+    for sd in sides:
+        p = ph if sd == "home" else pa
+        if p > RUN3_MAX + 1e-9:
+            return f"goals model gives the {sd} side 3+ goals {p:.0%} (over {RUN3_MAX:.0%})"
+    return ""
+
+
+def wbh_problem(mid: str, oid: str, lam, o1: float | None, o3: float | None) -> str:
+    """'' = passes. "Win both halves: No" is out when that side is a strong favourite or the model has it winning both
+    halves over WBH_MAX."""
+    side = WBH_NO.get(mid)
+    if side is None or oid != "76":
+        return ""
+    if not lam:
+        return "no goals model for the win-both-halves check"
+    fav = o1 if side == "home" else o3
+    if fav and fav + 1e-9 < FAV_PRICE:
+        return f"strong favourite (1X2 {fav:.2f} under {FAV_PRICE:.2f}): win-both-halves risk"
+    no = halves_prob(mid, "76", lam[0], lam[1])
+    p = 1 - no if no is not None else 0.0
+    if p > WBH_MAX + 1e-9:
+        return f"goals model gives the {side} side both halves {p:.0%} (over {WBH_MAX:.0%})"
     return ""
 
 
@@ -549,7 +601,9 @@ class Cooker:
             stronger = "1714" if p1 >= p3 else "1715"
             if l.outcome_id != stronger:
                 return "handicap on the weaker side"
-        bp = blowout_problem(l.market_id, l.outcome_id, lam, o1, o3)
+        bp = (blowout_problem(l.market_id, l.outcome_id, lam, o1, o3)
+              or run3_problem(l.market_id, l.outcome_id, lam, o1, o3)
+              or wbh_problem(l.market_id, l.outcome_id, lam, o1, o3))
         if bp:
             return bp
         ap = away_score_problem(l.market_id, l.outcome_id, l.specifier, form, l.event.home, l.event.away)
