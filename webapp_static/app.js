@@ -157,10 +157,11 @@
         <span>Stake</span><span class="num">${Number(d.value || 0).toLocaleString()}</span>
         <span>Savings</span><span class="num">${Number(d.savings || 0).toLocaleString()}</span>
         <span>Restarts</span><span>${d.restarts || 0}</span></div>
-        <div class="btns"><button class="btn ghost small" data-act="roskip">Skip today</button><button class="btn ghost small" data-act="rostop">Stop plan</button></div></div>`;
+        <div class="btns">${ro.day_locked ? "" : `<button class="btn ghost small" data-act="roskip">Skip today</button>`}<button class="btn ghost small" data-act="rostop">Stop plan</button></div></div>`;
       const t = (ro.tickets || []).slice(-10).reverse();
       h += `<div class="label">Tickets</div><div class="card">${t.length ? t.map((x) => `<div class="leg"><span class="r num"><b>${x.total_odds ? Number(x.total_odds).toFixed(2) : ""}</b></span>
-          <b>Day ${x.day}</b> · ${esc(x.date)} · ${esc(String(x.status).replace("_", " ").toUpperCase())}${x.code ? ` · <span class="num">${esc(x.code)}</span>` : ""}
+          <b>Day ${x.day}</b> · ${esc(x.date)} · ${esc(String(x.status).replace("_", " ").toUpperCase())}${x.code ? ` · <span class="num">${esc(x.code)}</span>` : ""}${x.booked_label ? ` · <b>${esc(x.booked_label)}</b>` : ""}
+          ${x.can_mark_booked ? `<div class="btns"><button class="btn ghost small" data-act="robooked" data-slip="${esc(x.slip_id)}">Booked</button></div>` : ""}
           <div class="m">${(x.legs || []).map((l) => esc(l.home + " v " + l.away + " · " + l.pick) + (l.widened ? ' <span class="tag">widened</span>' : "")).join("<br>")}${x.note && !x.legs.length ? esc(x.note) : ""}</div></div>`).join("") : `<div class="sub">No tickets yet: the first code comes at about 09:00 WAT.</div>`}</div>`;
     } else {
       h += `<div class="card"><div class="label" style="margin-top:0">Start a plan</div>
@@ -205,6 +206,13 @@
     else if (act === "roplan") showPlan();
     else if (act === "rostart") roAction("start", { stake: ($("#rostake") || {}).value, band: ($("#roband") || {}).value });
     else if (act === "roskip") roAction("skip");
+    else if (act === "robooked") {
+      t.disabled = true;
+      api("/api/rollover", { action: "booked", slip_id: t.dataset.slip }).then((j) => {
+        toast(j.error || (j.label + ": code locked for today."));
+        renderRollover();
+      });
+    }
     else if (act === "rostop") {
       if (tg && tg.showConfirm) tg.showConfirm("Stop the rollover plan?", (ok) => ok && roAction("stop"));
       else if (confirm("Stop the rollover plan?")) roAction("stop");

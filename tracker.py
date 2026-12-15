@@ -59,6 +59,7 @@ class Tracker:
         self.bot = None
         self._task: asyncio.Task | None = None
         self._lock = asyncio.Lock()
+        self.last_msg_id = None
         self.last_tick: str = ""
         self.last_tick_summary: dict = {}
         self.autobook = True
@@ -94,6 +95,7 @@ class Tracker:
     async def send(self, text: str, test: bool = False, markup=None, ref: dict | None = None) -> bool:
         """One owner ping. Test records don't ping the owner chat (ping_tests is only switched on by offline tests
         with a fake bot)."""
+        self.last_msg_id = None
         if not self.bot or not self.owner() or (test and not self.ping_tests):
             return False
         if test:
@@ -101,6 +103,7 @@ class Tracker:
         try:
             msg = await self.bot.send_message(self.owner(), text[:4096], parse_mode=ParseMode.HTML,
                                               disable_web_page_preview=True, reply_markup=markup)
+            self.last_msg_id = getattr(msg, "message_id", None)
             log_ = getattr(self.s, "chatlog", None)
             if log_ is not None and getattr(msg, "message_id", None):
                 await log_.add(self.owner(), msg.message_id)
@@ -497,6 +500,7 @@ class Tracker:
                    "code": code, "legs": res["legs"]} if srec else None
             await self.send(ladder_day_text(d, res, code, entry.get("note", "")), test=d.get("test"),
                             markup=day_markup(srec["id"], bool(code), code) if srec else None, ref=ref)
+            await self._keep_msg_id(rec, entry)
         elif push:
             stake = ""
             if d.get("value"):
@@ -515,7 +519,95 @@ class Tracker:
                    "target": float(d["target"]), "allow_unders": bool(d.get("allow_unders")),
                    "code": code, "legs": res["legs"]} if srec else None
             await self.send("\n".join(lines), test=d.get("test"), markup=markup, ref=ref)
+            await self._keep_msg_id(rec, entry)
         return entry
+
+    async def _keep_msg_id(self, rec: dict, entry: dict) -> None:
+        """Remember the Telegram message a day's slip went out in (so Booked can edit its buttons later)."""
+        if self.last_msg_id and entry.get("slip_id"):
+            entry["msg_id"] = self.last_msg_id
+            await self.history.save(rec)
+
+    async def set_day_msg(self, slip_id: str, msg_id: int | None) -> None:
+        """Store the message id of a day's slip message sent outside generate_day (plan start)."""
+        if not slip_id or not msg_id:
+            return
+        slip = await self.history.get(slip_id)
+        plan = await self.history.get(slip["data"].get("rollover_id") or "") if slip else None
+        if not plan:
+            return
+        for x in plan["data"].get("log") or []:
+            if x.get("slip_id") == slip_id:
+                x["msg_id"] = msg_id
+        await self.history.save(plan)
+
+    # ---- booked by the user ------------------------------------------------------
+    @staticmethod
+    def day_locked(plan: dict | None) -> bool:
+        """The plan's current day code is marked booked by the owner (Skip today hidden, no refresh)."""
+        if not plan or plan.get("status") != "active":
+            return False
+        d = plan["data"]
+        last = next((x for x in reversed(d.get("log") or []) if x.get("slip_id")), None)
+        return bool(last and last.get("user_booked_at") and last.get("day") == d.get("current_day")
+                    and last.get("status") in ("pending", "check"))
+
+    async def mark_booked(self, slip_id: str | None = None, now: datetime | None = None) -> dict:
+        """The owner placed the day's code on SportyBet: save the time on the slip and the plan's day entry and lock
+        the code (no Skip today, no Refresh / Different picks for that day). Settlement and the next day are
+        unchanged. slip_id None = the active plan's current day. Idempotent: a second tap keeps the first time."""
+        async with self._lock:
+            if not slip_id:
+                plan = await self.active_rollover()
+                last = next((x for x in reversed((plan or {}).get("data", {}).get("log") or []) if x.get("slip_id")),
+                            None)
+                slip_id = (last or {}).get("slip_id") or ""
+                if not plan or not slip_id:
+                    raise ValueError("No rollover code to mark as booked.")
+            slip = await self.history.get(slip_id)
+            if not slip or not slip["data"].get("rollover_id"):
+                raise ValueError("That rollover slip wasn't found.")
+            plan = await self.history.get(slip["data"]["rollover_id"])
+            if not plan:
+                raise ValueError("That plan wasn't found.")
+            entry = next((x for x in plan["data"].get("log") or [] if x.get("slip_id") == slip_id), None)
+            if slip["data"].get("user_booked_at"):
+                return {"slip": slip, "plan": plan, "entry": entry, "booked_at": slip["data"]["user_booked_at"],
+                        "already": True}
+            if plan["status"] != "active":
+                raise ValueError("That plan isn't running any more.")
+            if not slip["data"].get("code"):
+                raise ValueError("This day has no booking code yet.")
+            if slip["status"] in ("cancelled", "replaced"):
+                raise ValueError("That day was skipped, so its code is cancelled." if slip["status"] == "cancelled"
+                                 else "That slip was replaced: mark the newest code.")
+            latest = next((x for x in reversed(plan["data"]["log"]) if x.get("slip_id")), None)
+            if not latest or latest.get("slip_id") != slip_id:
+                raise ValueError("Only the current day's code can be marked as booked.")
+            at = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
+            slip["data"]["user_booked_at"] = at
+            if not await self.history.save(slip):
+                raise ValueError("The history store didn't answer: not saved. Try again.")
+            if entry is not None:
+                entry["user_booked_at"] = at
+                await self.history.save(plan)
+            return {"slip": slip, "plan": plan, "entry": entry, "booked_at": at, "already": False}
+
+    async def booked_markup_sync(self, res: dict) -> bool:
+        """After a Mini App Booked tap: edit the day's Telegram message buttons when its message id was stored."""
+        entry, slip = res.get("entry") or {}, res["slip"]
+        if not self.bot or not self.owner() or not entry.get("msg_id"):
+            return False
+        try:
+            await self.bot.edit_message_reply_markup(chat_id=self.owner(), message_id=entry["msg_id"],
+                                                     reply_markup=day_markup(slip["id"], True, slip["data"].get("code"),
+                                                                             res["booked_at"]))
+            return True
+        except Exception as exc:
+            if "not modified" in str(exc).lower():
+                return True
+            log.info("booked markup edit failed: %s", str(exc)[:120])
+            return False
 
     async def book_record(self, rid: str) -> dict:
         """Book a saved slip that has no code yet (rollover day built without auto-booking). Updates the record."""
@@ -557,6 +649,9 @@ class Tracker:
                 if s_ and s_["status"] in ("pending", "check", "replaced"):
                     slips.append((x, s_))
             for x, s_ in slips:
+                if s_["data"].get("user_booked_at") and s_["status"] != "replaced":
+                    raise ValueError(f"Day {n}'s code is marked booked ({booked_hhmm(s_['data']['user_booked_at'])}), "
+                                     "so it can't be skipped. It's tracked and settles as normal.")
                 if s_["status"] == "check" or (s_["status"] == "pending"
                                                and not self._not_started(s_["data"].get("legs") or [], now)):
                     code = s_["data"].get("code")
@@ -737,8 +832,12 @@ class Tracker:
             elif bank is not None:
                 t["stake"] = None
                 t["bankroll"] = bank
+            t["user_booked_at"] = sd.get("user_booked_at") or ""
+            t["booked_label"] = f"Booked ({booked_hhmm(t['user_booked_at'])})" if t["user_booked_at"] else ""
             t["can_refresh"] = bool(plan["status"] == "active" and rec and rec["status"] == "pending"
-                                    and latest is x and self._not_started(legs, now))
+                                    and latest is x and self._not_started(legs, now) and not t["user_booked_at"])
+            t["can_mark_booked"] = bool(plan["status"] == "active" and rec and rec["status"] in ("pending", "check")
+                                        and latest is x and t["code"] and not t["user_booked_at"])
             out.append(t)
         return out
 
@@ -759,6 +858,9 @@ class Tracker:
             raise ValueError("That plan isn't running any more.")
         if slip["status"] == "cancelled":
             raise ValueError("That day was skipped, so its code is cancelled. The next slip comes tomorrow morning.")
+        if slip["data"].get("user_booked_at"):
+            raise ValueError(f"You marked this code as booked ({booked_hhmm(slip['data']['user_booked_at'])}), so "
+                             "it's locked: no Refresh or Different picks for this day.")
         if slip["status"] != "pending":
             raise ValueError("Only a pending day can be refreshed." if slip["status"] != "replaced"
                              else "That slip was already replaced: refresh the newest one.")
@@ -950,17 +1052,36 @@ def ladder_day_text(d: dict, res: dict, code: str, note: str = "") -> str:
     return "\n".join(lines)
 
 
-def day_markup(slip_id: str, booked: bool, code: str | None = None):
+def booked_hhmm(iso: str) -> str:
+    """'HH:MM WAT' (local time) of a stored UTC time."""
+    t = _parse(iso or "")
+    if t is None:
+        return ""
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return t.astimezone(TZ).strftime("%H:%M ") + (t.astimezone(TZ).tzname() or "WAT")
+
+
+def day_markup(slip_id: str, booked: bool, code: str | None = None, placed_at: str | None = None):
     """Telegram buttons under a rollover day's slip: open the code in the SportyBet app (url button, so the OS hands
-    the app-claimed link to the app), book (if no code yet) and refresh."""
+    the app-claimed link to the app), Booked (the owner placed the code; afterwards it reads 'Booked (HH:MM WAT)' and
+    does nothing), book (if no code yet), slip image and Skip today (hidden once the code is marked booked)."""
     from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb
     from bookmakers import sportybet_share_url
     rows = []
     if code:
-        rows.append([Btn("Open in SportyBet", url=sportybet_share_url(code))])
+        top = [Btn("Open in SportyBet", url=sportybet_share_url(code))]
+        if placed_at:
+            top.append(Btn(f"Booked ({booked_hhmm(placed_at)})", callback_data="NOOP"))
+        else:
+            top.append(Btn("Booked", callback_data=f"BK|{slip_id}"[:64]))
+        rows.append(top)
     if not booked:
         rows.append([Btn("Book this day", callback_data=f"HB|{slip_id}")])
-    rows.append([Btn("Slip image", callback_data=f"IMG|h|{slip_id}"[:64]), Btn("Skip today", callback_data="RO|skip")])
+    last = [Btn("Slip image", callback_data=f"IMG|h|{slip_id}"[:64])]
+    if not placed_at:
+        last.append(Btn("Skip today", callback_data="RO|skip"))
+    rows.append(last)
     return Kb(rows)
 
 

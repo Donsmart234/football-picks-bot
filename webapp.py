@@ -448,8 +448,12 @@ class MiniApp:
             if day_slip:
                 cur = next((t for t in tickets if t["slip_id"] == day_slip["id"]), None)
                 day_slip["can_refresh"] = bool(cur and cur.get("can_refresh"))
+                day_slip["can_mark_booked"] = bool(cur and cur.get("can_mark_booked"))
+                day_slip["booked_label"] = (cur or {}).get("booked_label", "")
+        locked = tr.day_locked(act)
         import ladder
         return self._gz(web.json_response({"active": act, "past": past, "day_slip": day_slip, "tickets": tickets,
+                                           "day_locked": locked,
                                            "ladder_rules": ladder.rules_line(),
                                            "ladder_active": ({"rules": ladder.rules_line(ladder.band_of(act["data"])),
                                                               "band": list(ladder.band_of(act["data"])),
@@ -490,6 +494,16 @@ class MiniApp:
                 return web.json_response({"ok": True, "rollover": await tr.stop_rollover()})
             if act == "skip":
                 return web.json_response({"ok": True, "rollover": await tr.skip_day()})
+            if act == "booked":
+                # owner only: the owner's Telegram initData (not the admin token)
+                if request["tg_user"].get("via_token"):
+                    return web.json_response({"error": "Only the owner can mark a code as booked."}, status=403)
+                res = await tr.mark_booked(str(data.get("slip_id") or "")[:40] or None)
+                edited = await tr.booked_markup_sync(res)
+                from tracker import booked_hhmm
+                return web.json_response({"ok": True, "booked_at": res["booked_at"],
+                                          "label": f"Booked ({booked_hhmm(res['booked_at'])})",
+                                          "already": res["already"], "telegram_updated": edited})
             if act == "mark":
                 return web.json_response({"ok": True, "rollover": await tr.mark_day(str(data.get("result")))})
             if act == "now":

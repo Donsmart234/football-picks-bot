@@ -363,10 +363,11 @@ def rollover_intent(text: str) -> dict | None:
     return out
 
 
-def ro_kb(active: bool) -> Kb:
+def ro_kb(active: bool, locked: bool = False) -> Kb:
+    """locked: today's code is marked booked, so Skip today is hidden."""
     if active:
         rows = [[Btn("Tickets", callback_data="RO|tickets"), Btn("Plan table", callback_data="RO|plan")],
-                [Btn("Skip today", callback_data="RO|skip"), Btn("Stop plan", callback_data="RO|stopq")]]
+                ([] if locked else [Btn("Skip today", callback_data="RO|skip")]) + [Btn("Stop plan", callback_data="RO|stopq")]]
     else:
         rows = [[Btn("Start with 1,000", callback_data="RO|start|1000"),
                  Btn("Start with 5,000", callback_data="RO|start|5000")],
@@ -437,7 +438,7 @@ async def rollover_action(ctx, chat: int, action: str, stake=None, band=None, ed
         await _show_menu(ctx, chat, "The history store didn't answer just now. Tap Refresh.", ro_kb(False), edit_msg)
         return
     if action in ("menu", "status"):
-        await _show_menu(ctx, chat, ladder_status_text(act), ro_kb(bool(act)), edit_msg)
+        await _show_menu(ctx, chat, ladder_status_text(act), ro_kb(bool(act), tr.day_locked(act)), edit_msg)
         return
     if action == "plan":
         b = band or (ladder.band_of(act["data"]) if act else None)
@@ -457,7 +458,8 @@ async def rollover_action(ctx, chat: int, action: str, stake=None, band=None, ed
             await _show_menu(ctx, chat, "No rollover plan yet.", ro_kb(False), edit_msg)
             return
         tickets = await tr.rollover_tickets(act)
-        await _show_menu(ctx, chat, tickets_text(act, tickets), ro_kb(act["status"] == "active"), edit_msg)
+        await _show_menu(ctx, chat, tickets_text(act, tickets), ro_kb(act["status"] == "active", tr.day_locked(act)),
+                         edit_msg)
         return
     if action == "skip":
         try:
@@ -466,8 +468,9 @@ async def rollover_action(ctx, chat: int, action: str, stake=None, band=None, ed
                     "No rollover is running.")
         except ValueError as exc:
             text = esc(str(exc))
-        await _show_menu(ctx, chat, text + "\n\n" + ladder_status_text(await tr.active_rollover()),
-                         ro_kb(bool(await tr.active_rollover())), edit_msg)
+        act = await tr.active_rollover()
+        await _show_menu(ctx, chat, text + "\n\n" + ladder_status_text(act), ro_kb(bool(act), tr.day_locked(act)),
+                         edit_msg)
         return
     if action == "stopq":
         await _show_menu(ctx, chat, "Stop the rollover plan? Codes already booked stay on SportyBet.",
@@ -518,6 +521,10 @@ async def rollover_action(ctx, chat: int, action: str, stake=None, band=None, ed
                    "est_prob": day["est_prob"], "note": day.get("note", "")}
             await p.finish(ladder_day_text(d, res, day.get("code") or ""),
                            day_markup(day["slip_id"], bool(day.get("code")), day.get("code")))
+            try:
+                await tr.set_day_msg(day["slip_id"], getattr(p.msg, "message_id", None))
+            except Exception as exc:
+                log.info("day message id not saved: %s", exc.__class__.__name__)
         elif day and day.get("status") == "no_slip":
             await p.finish(f"<i>{esc(ladder.rules_line(b))}</i>\nPlan started at {st:,.0f}.\n"
                            f"<b>{esc(ladder.hold_text(b))}</b>\n{esc(day.get('note', ''))[:300]}\n"
@@ -561,6 +568,40 @@ async def _slip_image(q, ctx, kind: str, key: str) -> None:
         log.warning("slip image failed: %s", exc, exc_info=True)
 
 
+# ---------------------------------------------------------------- booked by the owner
+async def _mark_booked(q, ctx, slip_id: str) -> None:
+    """Booked tap under a rollover day: owner only (owner_gate already drops everyone else; checked again here).
+    Saves the time, then the button reads 'Booked (HH:MM WAT)', does nothing, and Skip today is gone."""
+    from tracker import day_markup
+    owner = config.OWNER_TELEGRAM_ID or svc(ctx).storage.get_owner()
+    if not q.from_user or q.from_user.id != owner:
+        try:
+            await q.answer("Only the owner can mark this.", show_alert=False)
+        except Exception:
+            pass
+        return
+    try:
+        res = await svc(ctx).tracker.mark_booked(slip_id)
+    except ValueError as exc:
+        await q.answer(str(exc)[:180], show_alert=True)
+        return
+    slip = res["slip"]
+    try:
+        await q.answer("Marked as booked. The code is locked for today.")
+    except Exception:
+        pass
+    try:
+        await q.edit_message_reply_markup(day_markup(slip["id"], True, slip["data"].get("code"), res["booked_at"]))
+    except Exception as exc:
+        if "not modified" not in str(exc).lower():
+            log.info("booked edit failed: %s", str(exc)[:120])
+    if q.message is not None and res.get("entry") is not None and not res["entry"].get("msg_id"):
+        try:
+            await svc(ctx).tracker.set_day_msg(slip["id"], q.message.message_id)
+        except Exception:
+            pass
+
+
 # ---------------------------------------------------------------- callbacks
 async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
@@ -570,6 +611,15 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     kind = parts[0]
     if kind == "IMG" and len(parts) >= 3:
         await _slip_image(q, ctx, parts[1], parts[2])
+        return
+    if kind == "NOOP":
+        try:
+            await q.answer()
+        except Exception:
+            pass
+        return
+    if kind == "BK" and len(parts) > 1:
+        await _mark_booked(q, ctx, parts[1])
         return
     try:
         await q.answer()
@@ -596,7 +646,7 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             rec = await svc(ctx).tracker.book_record(parts[1])
             code = rec["data"].get("code")
             from tracker import day_markup
-            await q.edit_message_reply_markup(day_markup(parts[1], bool(code), code))
+            await q.edit_message_reply_markup(day_markup(parts[1], bool(code), code, rec["data"].get("user_booked_at")))
         except (BookingError, ValueError) as exc:
             await q.answer(str(exc)[:180], show_alert=True)
 
