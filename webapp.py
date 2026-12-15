@@ -106,6 +106,26 @@ def _band_param(v):
     return b
 
 
+async def live_cook_events(services) -> set:
+    """Event ids sitting in another live (pending) cook slip that isn't a test: a new cook leaves them out so one
+    match can't sink several slips (user's rule 2026-12-15)."""
+    tr = getattr(services, "tracker", None)
+    if not tr:
+        return set()
+    try:
+        recs = await tr.history.list("slip", ["pending"], limit=100)
+    except Exception:
+        return set()
+    out = set()
+    for r in recs:
+        d = r.get("data") or {}
+        if d.get("source") != "cook" or d.get("test"):
+            continue
+        out |= {str(l.get("event_id")) for l in d.get("legs") or []
+                if l.get("event_id") and l.get("status") in (None, "", "pending", "live")}
+    return out
+
+
 async def record_cook(services, res: dict, test: bool = False) -> dict | None:
     """Save a booked cook in the history (settled + result ping later). Admin test bookings are never saved."""
     tr = getattr(services, "tracker", None)
@@ -144,7 +164,7 @@ class MiniApp:
             user = validate_init_data(request.headers.get("X-Telegram-Init-Data", ""), self.bot_token,
                                       self.owner_id())
             if user is None and self._admin(request):
-                user = {"id": self.owner_id() or 0, "admin": True}
+                user = {"id": self.owner_id() or 0, "admin": True, "via_token": True}
             if request.path.startswith("/api/admin/") and not (user or {}).get("admin"):
                 user = None
             if user is None:
@@ -182,6 +202,8 @@ class MiniApp:
         app.router.add_get("/api/admin/job", self.admin_job)
         app.router.add_post("/api/admin/tick", self.admin_tick)
         app.router.add_get("/api/admin/sb", self.admin_sb)
+        app.router.add_get("/api/admin/slip", self.admin_slip)
+        app.router.add_post("/api/admin/slip_test", self.admin_slip_test)
 
     # ---- static -----------------------------------------------------------------
     def _version(self) -> str:
@@ -251,7 +273,7 @@ class MiniApp:
             "catalogue": {k: {"name": v.name, "group": v.group, "outcomes": v.outcomes} for k, v in CATALOGUE.items()},
             "min_p": __import__("cook").MIN_P})
 
-    async def _cook_run(self, data: dict, admin: bool, progress=None) -> dict:
+    async def _cook_run(self, data: dict, admin: bool, progress=None, via_token: bool = False) -> dict:
         req = cookparse.from_fields(data)
         if req is None:
             return {"ok": False, "error": "Tell me what to cook (fancy, mega, or odds like 5)."}
@@ -259,13 +281,17 @@ class MiniApp:
             return {"ok": False, "error": "Pick at least one market (e.g. GG, over 1.5, no penalty)."}
         exclude = {str(x) for x in (data.get("exclude") or [])[:200]}
         used = {str(x) for x in (data.get("used_events") or [])[:100]}
-        res = await self.s.cooker.cook(req, exclude=exclude, used_events=used, progress=progress)
+        avoid = await live_cook_events(self.s)
+        res = await self.s.cooker.cook(req, exclude=exclude, used_events=used, progress=progress, avoid_events=avoid)
         if data.get("list") and admin:              # preview: nothing booked, saved or sent
             res["preview"] = True
             return res
         if res.get("legs"):
             res = await self.s.cooker.book(res)
-            await record_cook(self.s, res, test=bool(data.get("test")) and admin)
+            # admin-token cooks (sandbox / scripts) are always tests: never tracked or settle-pinged
+            await record_cook(self.s, res, test=(bool(data.get("test")) and admin) or via_token)
+            if (bool(data.get("test")) and admin) or via_token:
+                res["test"] = True
             res["link"] = f"https://www.sportybet.com/?shareCode={res['code']}&c=ng" if res.get("code") else ""
         return res
 
@@ -275,6 +301,7 @@ class MiniApp:
         {"async": true} = run as a job (GET /api/admin/job?id=)."""
         data = await self._json(request)
         admin = bool(request["tg_user"].get("admin"))
+        via = bool(request["tg_user"].get("via_token"))
         if data.get("async"):
             # background job (the Mini App always cooks this way): a long cook can't hit a proxy timeout; the app
             # polls GET /api/cook/job?id= for pct / stage / result
@@ -282,13 +309,13 @@ class MiniApp:
 
             async def progress(pct: int, stage: str) -> None:
                 job.update(pct=int(pct), stage=str(stage))
-            jid = self._start_job(self._cook_run(data, admin, progress), uid=request["tg_user"].get("id"),
+            jid = self._start_job(self._cook_run(data, admin, progress, via), uid=request["tg_user"].get("id"),
                                   plain_error="Cooking failed on my side. Try again.")
             job = self._jobs[jid]
             job.update(pct=2, stage="starting")
             return web.json_response({"job": jid})
         try:
-            res = await self._cook_run(data, admin)
+            res = await self._cook_run(data, admin, via_token=via)
         except Exception as exc:
             log.warning("cook failed: %s", exc, exc_info=True)
             return web.json_response({"ok": False, "error": "Cooking failed on my side. Try again."}, status=500)
@@ -658,6 +685,35 @@ class MiniApp:
                                      status=502)
         return web.json_response({"id": pm.id})
 
+
+    async def admin_slip(self, request: web.Request) -> web.Response:
+        """Admin, read-only: one history slip by booking code (?code=), legs with market ids, statuses and notes."""
+        rec = await self.s.tracker.history.find_code(request.query.get("code", ""))
+        if not rec:
+            return web.json_response({"error": "no slip with that code"}, status=404)
+        d = rec["data"]
+        return self._gz(web.json_response({
+            "id": rec["id"], "status": rec["status"], "created_at": rec.get("created_at"),
+            **{k: d.get(k) for k in ("code", "source", "tier", "label", "total_odds", "est_prob", "test", "notified")},
+            "legs": [{k: l.get(k) for k in ("event_id", "match", "league", "kickoff", "market", "market_id", "specifier",
+                                            "outcome_id", "pick", "odds", "est", "status", "note", "score")}
+                     for l in d.get("legs") or []]}))
+
+    async def admin_slip_test(self, request: web.Request) -> web.Response:
+        """Admin: mark history slips (by booking code) as test + notified, so the tracker never settles or pings them."""
+        data = await self._json(request)
+        out = {}
+        for code in [str(c).strip().upper() for c in (data.get("codes") or [])][:20]:
+            rec = await self.s.tracker.history.find_code(code)
+            if not rec:
+                out[code] = "not in history"
+                continue
+            if rec["data"].get("rollover_id"):
+                out[code] = "rollover ticket: left alone"
+                continue
+            rec["data"].update(test=True, notified=True)
+            out[code] = "marked test" if await self.s.tracker.history.save(rec) else "save failed"
+        return web.json_response({"result": out})
 
     async def admin_sb(self, request: web.Request) -> web.Response:
         """Admin: one paced read-only SportyBet factsCenter GET through the relay (market / parameter discovery).

@@ -303,7 +303,9 @@ async def run_cook(ctx, chat: int, req: cookparse.CookRequest | None, edit_msg=N
     exclude = set(prev["exclude"]) if prev else set()
     used = set(prev["used"]) if prev else set()
     try:
-        res = await s.cooker.cook(req, exclude=exclude, used_events=used, progress=p.update)
+        from webapp import live_cook_events
+        res = await s.cooker.cook(req, exclude=exclude, used_events=used, progress=p.update,
+                                  avoid_events=await live_cook_events(s))
         if res.get("legs"):
             await p.update(96, "booking on SportyBet")
             res = await s.cooker.book(res)

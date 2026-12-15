@@ -42,8 +42,8 @@ import model
 import safety
 from bookmakers import BookingError, Event, Selection
 from cookparse import CookRequest, describe
-from fancy_markets import (CATALOGUE, FANCY, MARKET_IDS, STANDARD, count_prob, grid_prob, is_fancy, line_of, pick_label,
-                           usable_spec)
+from fancy_markets import (CATALOGUE, FANCY, MARKET_IDS, STANDARD, Grid, count_prob, grid_prob, is_fancy, line_of,
+                           pick_label, usable_spec)
 
 log = logging.getLogger(__name__)
 TZ = ZoneInfo(config.LOCAL_TZ)
@@ -63,6 +63,14 @@ _EXCLUDE = re.compile(r"simulated|\bsrl\b|esoccer|e-football|virtual|ebattle|fri
                       r"reserve|youth|amateur", re.I)
 STD_KIND = {"1": "1x2", "10": "dc", "11": "dnb", "18": "total", "19": "team_total", "20": "team_total", "29": "btts",
             "16": "other"}
+# blowout guard (user's rule 2026-12-15, after "Lead by 3: No" lost on Atalanta 3-0 Genoa and Volendam 4-0 Eindhoven):
+# "No" on lead-by-3 / clean sheet / win to nil is out when the side that would beat it is priced under FAV_PRICE in
+# 1X2, or when the goals model (Poisson on both teams' xG) gives a 3+ goal margin more than MARGIN3_MAX
+FAV_PRICE = float(os.environ.get("COOK_FAV_PRICE") or 1.70)
+MARGIN3_MAX = float(os.environ.get("COOK_MARGIN3_MAX") or 0.12)
+# market id -> the side whose big win beats the "No" ("any" = either side)
+BLOWOUT_NO = {"60302": "any", "60305": "home", "60308": "away", "31": "home", "32": "away", "33": "home", "34": "away"}
+REUSE = re.compile(r"\b(reuse|same)\s+(games?|matches|fixtures)\b|\ballow\s+repeats?\b", re.I)
 NON_DOMESTIC = {7, 679, 34480} | {ut for ut, row in leagues.TOP_LEAGUES.items() if row[2] in ("cup", "national")}
 
 
@@ -140,6 +148,55 @@ def _strength(games) -> float:
         return 0.0
     pts = sum(3 if g.gf > g.ga else 1 if g.gf == g.ga else 0 for g in games)
     return pts / len(games) + 0.5 * sum(g.gf - g.ga for g in games) / len(games)
+
+
+def margin3(lh: float, la: float) -> tuple[float, float]:
+    """(P(home wins by 3+), P(away wins by 3+)) from the Poisson goals grid on both teams' xG."""
+    g = Grid(lh, la, model.rho())
+    return g.prob(lambda i, j: i - j >= 3), g.prob(lambda i, j: j - i >= 3)
+
+
+def blowout_problem(mid: str, oid: str, lam, o1: float | None, o3: float | None) -> str:
+    """'' = passes. Lead by 3 / clean sheet / win to nil "No": out against a strong favourite or a likely 3+ margin."""
+    side = BLOWOUT_NO.get(mid)
+    if side is None or oid != "76":
+        return ""
+    if not lam:
+        return "no goals model for the 3-goal-margin check"
+    ph, pa = margin3(lam[0], lam[1])
+    if side == "any":
+        fav = min([x for x in (o1, o3) if x] or [0])
+        p3, who = ph + pa, "a 3+ goal margin"
+    else:
+        fav = o1 if side == "home" else o3
+        p3, who = (ph if side == "home" else pa), f"a 3+ goal {side} win"
+    if fav and fav + 1e-9 < FAV_PRICE:
+        return f"strong favourite (1X2 {fav:.2f} under {FAV_PRICE:.2f}): blowout risk"
+    if p3 > MARGIN3_MAX + 1e-9:
+        return f"goals model gives {who} {p3:.0%} (over {MARGIN3_MAX:.0%})"
+    return ""
+
+
+def away_score_problem(mid: str, oid: str, spec: str, form, home: str, away: str) -> str:
+    """Away team to score (away Over x.5, home clean sheet No): the away side's scoring record in its AWAY games and
+    the home side's clean-sheet rate at HOME must agree (user's rule 2026-12-15 after Tottenham Over 0.5 lost at
+    Hull 2-0). Uses the venue split of each team's last 10 (about 5 games each; at least 3 needed)."""
+    if not ((mid == "20" and oid == "12") or (mid == "31" and oid == "76")):
+        return ""
+    if not form or not form.home or not form.away:
+        return "missing team stats"
+    v = (line_of(CATALOGUE["20"], spec) or 0.5) if mid == "20" else 0.5
+    aw = [g for g in form.away.games[:10] if g.venue == "A"]
+    hh = [g for g in form.home.games[:10] if g.venue == "H"]
+    if len(aw) < 3 or len(hh) < 3:
+        return f"too few venue games to check the away scorer ({len(aw)} away / {len(hh)} home)"
+    rate = sum(1 for g in aw if g.gf > v) / len(aw)
+    cs = sum(1 for g in hh if g.ga == 0) / len(hh)
+    if rate < 0.7:
+        return f"{away} scored over {v:g} in only {sum(1 for g in aw if g.gf > v)}/{len(aw)} away games"
+    if cs > 0.3:
+        return f"{home} kept a clean sheet in {sum(1 for g in hh if g.ga == 0)}/{len(hh)} home games"
+    return ""
 
 
 def record_problem(mid: str, oid: str, spec: str, form, home: str, away: str) -> str:
@@ -426,12 +483,14 @@ class Cooker:
         lo_o, hi_o = LEG_ODDS[req.mode]
         sel = req.markets
         rh, ra, means = rows
-        p1 = p3 = None
+        p1 = p3 = o1 = o3 = None
         for m in markets:
             if m["id"] == "1" and not m["specifier"]:
                 o = {x["id"]: x for x in m["outcomes"]}
                 p1 = (o.get("1") or {}).get("prob")
                 p3 = (o.get("3") or {}).get("prob")
+                o1 = (o.get("1") or {}).get("odds") or None
+                o3 = (o.get("3") or {}).get("odds") or None
         for m in markets:
             md = CATALOGUE.get(m["id"])
             if md is None or not usable_spec(md, m["specifier"]):
@@ -472,11 +531,11 @@ class Cooker:
                     est = 0.6 * pm + 0.4 * ps if ps is not None else pm
                 leg = CLeg(e, md.mid, m["specifier"], oid, odds, pm, ps, est, md.group, md.name,
                            pick_label(md, oid, m["specifier"], e.home, e.away, o.get("desc", "")), basis, wide)
-                leg.reason = self.problem(leg, form, min_p, p1, p3)
+                leg.reason = self.problem(leg, form, min_p, p1, p3, lam=lam, o1=o1, o3=o3)
                 out.append(leg)
         return out
 
-    def problem(self, l: CLeg, form, min_p: float, p1=None, p3=None) -> str:
+    def problem(self, l: CLeg, form, min_p: float, p1=None, p3=None, lam=None, o1=None, o3=None) -> str:
         if l.p_stats is None:
             return "no stats to cross-check" if CATALOGUE[l.market_id].model in ("grid", "halves", "run3", "lead3") \
                 else (l.basis or "no season team stats")
@@ -490,6 +549,15 @@ class Cooker:
             stronger = "1714" if p1 >= p3 else "1715"
             if l.outcome_id != stronger:
                 return "handicap on the weaker side"
+        bp = blowout_problem(l.market_id, l.outcome_id, lam, o1, o3)
+        if bp:
+            return bp
+        ap = away_score_problem(l.market_id, l.outcome_id, l.specifier, form, l.event.home, l.event.away)
+        if ap:
+            return "away scorer: " + ap
+        if ap == "" and ((l.market_id == "20" and l.outcome_id == "12") or (l.market_id == "31" and l.outcome_id == "76")) \
+                and l.p_stats + 1e-9 < min_p:
+            return "away scorer: stats model below the bar"
         if CATALOGUE[l.market_id].model in ("grid", "halves"):
             rp = record_problem(l.market_id, l.outcome_id, l.specifier, form, l.event.home, l.event.away)
             if rp:
@@ -601,7 +669,9 @@ class Cooker:
 
     # ---- main -------------------------------------------------------------
     async def cook(self, req: CookRequest, exclude: set | None = None, used_events: set | None = None,
-                   progress=None, min_p: float | None = None) -> dict:
+                   progress=None, min_p: float | None = None, avoid_events: set | None = None) -> dict:
+        """avoid_events: matches already in another live (pending) cook slip. They are left out so one match can't sink
+        several slips (user's rule 2026-12-15), unless the user named the teams / competition or asked to reuse games."""
         t0 = time.time()
         exclude, used_events = set(exclude or ()), set(used_events or ())
         min_p = MIN_P if min_p is None else min_p
@@ -636,8 +706,14 @@ class Cooker:
         team_hits: list[str] = []
         if req.team_words:
             events, team_hits = self.team_filter(events, req.team_words)
+        avoided = 0
+        if avoid_events and not named and not team_hits and not REUSE.search(req.text or ""):
+            keep = [e for e in events if e.event_id not in avoid_events]
+            avoided = len(events) - len(keep)
+            events = keep
         if not events:
-            return {"ok": False, "error": f"No matches on SportyBet {win_phrase(req.window_label)}.",
+            return {"ok": False, "error": f"No matches on SportyBet {win_phrase(req.window_label)}"
+                    + (" that aren't already in another live cook slip." if avoided else "."),
                     "request": req.to_json()}
         top = [e for e in events if self.tier(e, named or bool(team_hits)) == "top"]
         wide = [e for e in events if e not in top]
@@ -696,6 +772,9 @@ class Cooker:
         wide_n = sum(1 for l in legs if l.wide)
         if wide_n:
             notes.append(f"{wide_n} leg{'s' if wide_n > 1 else ''} from wider leagues (top leagues ran short).")
+        if avoided:
+            notes.append(f"{avoided} match{'es' if avoided != 1 else ''} left out: already in another live cook slip "
+                         "(say 'reuse games' to allow).")
         if req.team_words and not team_hits:
             notes.append("No team in the window matched: " + ", ".join(req.team_words) + " (ignored).")
         if failed.get("SportyBet didn't answer"):
@@ -728,7 +807,7 @@ class Cooker:
                "last_kickoff": legs[-1].event.start.astimezone(TZ).strftime("%a %d %b %H:%M") if legs else "",
                "notes": notes, "fancy_legs": fancy_n, "wide_legs": wide_n, "rejected": dict(rejected.most_common(8)),
                "matches_in_window": in_window, "matches_considered": len(events), "matches_checked": checked,
-               "qualifying_matches": qualifying, "seconds": round(time.time() - t0, 1), "code": "", "booked": False}
+               "qualifying_matches": qualifying, "avoided_matches": avoided, "seconds": round(time.time() - t0, 1), "code": "", "booked": False}
         if not legs:
             res["error"] = (f"No leg passed the bar {win_phrase(req.window_label)}" + (
                 " for " + ", ".join(req.market_names) if req.market_names else "") + ".")

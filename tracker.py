@@ -161,6 +161,8 @@ class Tracker:
             except Exception:
                 recent = []
             pending += [r for r in recent if r["data"].get("early_open")]
+            # test cook bookings are never tracked or settle-pinged (user's rule 2026-12-15)
+            pending = [r for r in pending if not is_test_cook(r)]
             if only_id:
                 pending = [r for r in pending if r["id"] == only_id]
             cache: dict[str, object] = {}
@@ -872,6 +874,11 @@ class Tracker:
             d["ended"] = now_iso()
             d["end_reason"] = "corrected at full time"
         await self.history.save(rec)
+
+
+def is_test_cook(rec: dict) -> bool:
+    d = (rec or {}).get("data") or {}
+    return bool(d.get("test")) and not d.get("rollover_id") and d.get("source") == "cook"
 
 
 def ladder_day_text(d: dict, res: dict, code: str, note: str = "") -> str:
