@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).resolve().parent / "webapp_static"
 MAX_AGE = 24 * 3600
 ASSET_TYPES = {".js": "application/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml",
-               ".jpg": "image/jpeg"}
+               ".jpg": "image/jpeg", ".woff2": "font/woff2"}
 DISCLAIMER = "Estimates, not guarantees. 18+. Bet only what you can afford to lose."
 
 
@@ -184,7 +184,7 @@ class MiniApp:
         app.middlewares.append(self.auth)
         app.router.add_get("/app", self.index)
         app.router.add_get("/app/", self.index)
-        app.router.add_get("/app/{name:[a-z0-9_.-]+\\.(?:js|css|svg|png|jpg)}", self.asset)
+        app.router.add_get("/app/{name:[a-z0-9_.-]+\\.(?:js|css|svg|png|jpg|woff2)}", self.asset)
         app.router.add_post("/api/cook", self.cook)
         app.router.add_get("/api/cook/options", self.cook_options)
         app.router.add_get("/api/cook/job", self.cook_job)
