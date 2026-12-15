@@ -107,3 +107,131 @@ def describe() -> str:
     for ut, (_, name, kind) in TOP_LEAGUES.items():
         groups.setdefault(kind, []).append(name)
     return "; ".join(f"{k}: {', '.join(v)}" for k, v in groups.items())
+
+
+# ---------------------------------------------------------------- rollover widening (user's rule, 2026-12-15)
+# Rollover / ladder uses the top leagues by default and widens only when it must to reach the day's target, and the
+# widened legs are tagged. The widened scope (ladder step (c), scanner.ladder_slip):
+#   - other countries' FIRST divisions (by Sportradar id below, or by the competition's name for a country that has
+#     no league on the top list), and
+#   - cup games (domestic or continental club cups, incl. the top-list cups) where BOTH sides play in a first
+#     division, read from each team's last-10 games in the stats feed (safety.wide_problem).
+# Second tiers, women / youth / reserve sides, friendlies and lower leagues stay out.
+FIRST_DIVISIONS: dict[int, str] = {
+    39: "Denmark Superliga", 40: "Sweden Allsvenskan", 20: "Norway Eliteserien", 41: "Finland Veikkausliiga",
+    45: "Austria Bundesliga", 215: "Switzerland Super League", 185: "Greece Super League",
+    202: "Poland Ekstraklasa", 172: "Czechia 1. Liga", 170: "Croatia HNL", 210: "Serbia SuperLiga",
+    152: "Romania Liga I", 203: "Russia Premier League", 218: "Ukraine Premier League", 187: "Hungary NB I",
+    247: "Bulgaria First League", 266: "Israel Premier League", 192: "Ireland Premier Division",
+    196: "Japan J1 League", 410: "Korea K League 1", 649: "China Super League", 955: "Saudi Pro League",
+    136: "Australia A-League", 808: "Egypt Premier League",
+}
+# second tiers that sit on the top list (they're "top leagues" for the default scope but not top-flight teams)
+SECOND_TIER_TOP = {18}
+TOP_COUNTRY_CATS = {row[0] for row in TOP_LEAGUES.values() if row[2] in ("league", "cup")}
+FIRST_TIER_SEEN: set[int] = set()      # first-division ids met in SportyBet's list (by name), for the cup check
+CUP_SEEN: set[int] = set()             # cup ids met in SportyBet's list (not a team's home league)
+
+_FIRST_NAME = re.compile(
+    r"(premier league|premiership|super ?lig|super league|superliga|primera division|primera a\b|\bliga ?1\b|"
+    r"ligue 1|serie a\b|^1\. ?liga|first league|first division|1st division|prva ?liga|ekstraklasa|allsvenskan|"
+    r"eliteserien|veikkausliiga|eredivisie|^bundesliga|pro league|j1 league|j\.? ?league\b|k ?league 1|a-league|"
+    r"liga mx|liga profesional|primeira liga|liga portugal|\bnb i\b|\bhnl\b|\bliga i\b|botola|"
+    r"ligue professionnelle 1|persian gulf|stars league|\bnpfl\b|premier division|division profesional|ligapro|"
+    r"liga betplay|meistriliiga|virsliga|\ba lyga\b|erovnuli|urvalsdeild|national division|division 1\b)", re.I)
+_NOT_FIRST = re.compile(
+    r"(\b(ii|b|2|3|second|segunda|2nd|3rd|reserves?|women|womens|youth|amateur|regional|state|provincial|county|"
+    r"northern|southern|isthmian|npl|u-?\d\d|play-?offs? qual\w*|qualification|friendl\w*|cup|copa|championship|"
+    r"league one|league two|national league|serie b|serie c|liga 2|ligue 2|division 2|primera b|primera nacional|"
+    r"federacion|play-?out)\b|(^|\s)[2-9]\.)", re.I)
+_CUP_NAME = re.compile(r"(\bcup\b|\bcopa\b|coupe|pokal|coppa|\btaca\b|taça|beker|\bkupa|kupasi|kupası|puchar|"
+                       r"\bcupa\b|bikar|pokalen|\bcup$|libertadores|sudamericana|champions league|"
+                       r"confederation cup|super cup|supercup|supercopa)", re.I)
+_NOT_CUP = re.compile(r"(friendl|club friendly|women|womens|u-?\d\d|youth|reserve|amateur|regional|qualif)", re.I)
+
+
+def _cat_league(x) -> tuple[str, str, int | None, int | None]:
+    get = (lambda k: x.get(k)) if isinstance(x, dict) else (lambda k: getattr(x, k, None))
+    league = str(get("league") or "")
+    cat = str(get("category") or "")
+    if not cat and " · " in league:                       # a scanner Leg carries "Category · League"
+        cat, league = league.split(" · ", 1)
+    return cat, league, _id(get("tournament_id") or get("utid")), _id(get("category_id"))
+
+
+def _sides(x) -> str:
+    get = (lambda k: x.get(k)) if isinstance(x, dict) else (lambda k: getattr(x, k, None))
+    return f"{get('home') or ''} {get('away') or ''}"
+
+
+def is_cup(x) -> bool:
+    """A cup competition: a cup on the top list, or a club cup by name (not friendlies / women / youth)."""
+    cat, league, ut, _ = _cat_league(x)
+    row = TOP_LEAGUES.get(ut) if ut is not None else None
+    if row:
+        return row[2] in ("cup", "uefa")
+    if ut in FIRST_DIVISIONS or (cat or "").lower().startswith("international") and "club" not in cat.lower():
+        return False
+    return bool(_CUP_NAME.search(league)) and not _NOT_CUP.search(f"{cat} {league}")
+
+
+def is_first_division(x) -> bool:
+    """A country's top division (not a cup): a top-list league other than a second tier, an id on FIRST_DIVISIONS,
+    or, for a country with no league on the top list, a first-division name."""
+    if _SIDE_GUARD.search(_sides(x)):
+        return False
+    cat, league, ut, cid = _cat_league(x)
+    if ut is None:
+        return False
+    row = TOP_LEAGUES.get(ut)
+    if row:
+        return row[2] == "league" and ut not in SECOND_TIER_TOP
+    if ut in FIRST_DIVISIONS:
+        return True
+    if cid in TOP_COUNTRY_CATS or cid in (4, 393) or cat.lower().startswith("international"):
+        return False
+    return bool(_FIRST_NAME.search(league)) and not _NOT_FIRST.search(league) and not is_cup(x)
+
+
+def wide_candidate(x) -> bool:
+    """A match the widened rollover step may look at: top list, another first division, or a cup (whose two sides
+    are checked against their own leagues later)."""
+    if _SIDE_GUARD.search(_sides(x)):
+        return False
+    if is_top(x):
+        return True
+    return is_first_division(x) or is_cup(x)
+
+
+def register_events(events) -> None:
+    """Remember which competition ids in SportyBet's list are first divisions / cups (by name), so a cup team's
+    home league can be recognised from the stats feed's ids."""
+    for e in events or []:
+        _, _, ut, _ = _cat_league(e)
+        if ut is None:
+            continue
+        if is_cup(e):
+            CUP_SEEN.add(ut)
+        elif is_first_division(e):
+            FIRST_TIER_SEEN.add(ut)
+
+
+def top_flight_utid(ut) -> bool:
+    """The competition id is a first division (a top-list league other than a second tier, FIRST_DIVISIONS, or a
+    first division seen by name in SportyBet's list)."""
+    ut = _id(ut)
+    if ut is None:
+        return False
+    row = TOP_LEAGUES.get(ut)
+    if row:
+        return row[2] == "league" and ut not in SECOND_TIER_TOP
+    return ut in FIRST_DIVISIONS or ut in FIRST_TIER_SEEN
+
+
+def not_home_league(ut) -> bool:
+    """Ids that are never a team's home league: cups, UEFA, national-team competitions."""
+    ut = _id(ut)
+    if ut is None:
+        return True
+    row = TOP_LEAGUES.get(ut)
+    return bool(row and row[2] in ("cup", "uefa", "national")) or ut in CUP_SEEN

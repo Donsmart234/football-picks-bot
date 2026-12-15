@@ -51,6 +51,9 @@ MIN_P = float(__import__("os").environ.get("SAFE_MIN_P") or 0.85)   # market est
 MAX_LEGS = 4
 # user's choice 2026-12-15: when no 85% code reaches the band, retry once at 80% (same rules otherwise); 0 = off
 FALLBACK_MIN_P = float(__import__("os").environ.get("LADDER_FALLBACK_MIN_P") or 0.80)
+# user's rule 2026-12-15: top leagues by default; when 85% and 80% top-league codes both miss the band, widen to
+# other first divisions + cup games between top-flight teams (80%, full last-10 stats), tagged 'widened'; 0 = off
+WIDEN = (__import__("os").environ.get("LADDER_WIDEN") or "1") not in ("0", "false", "no", "off")
 LEG_MIN_ODDS = float(__import__("os").environ.get("LADDER_LEG_MIN_ODDS") or 1.05)   # 1.12 until 2026-11-14: 85% legs price ~1.05-1.12
 MIN_STAKE = 100.0
 SB_MIN_STAKE = 10.0                # SportyBet NG minimum stake per slip; no ladder stake goes below it
@@ -161,14 +164,20 @@ def derive_template(band=None) -> tuple[tuple[float, float | None], ...]:
     return t
 
 
-def rules_line(band=None, fallback: bool = False) -> str:
+def rules_line(band=None, fallback: bool = False, widened: bool = False) -> str:
     """The 'Rules:' line every ladder reply starts with (plain text, no HTML). fallback=True: the day's code came from
-    the 80% fallback (market AND stats model each >= FALLBACK_MIN_P), tagged '80% fallback'."""
+    the 80% fallback (market AND stats model each >= FALLBACK_MIN_P), tagged '80% fallback'. widened=True: it came
+    from the widened step (other first divisions + cup games between top-flight teams, at the fallback bar, full
+    last-10 stats), and the line says 'widened'."""
+    fallback = fallback or widened
     bar = FALLBACK_MIN_P if fallback else MIN_P
+    scope = ("top leagues widened to other first divisions + cup games between top-flight teams (full last-10 "
+             "stats; national teams FIFA top ~50)" if widened else
+             "top leagues (no cups, national teams FIFA top ~50)")
     return (f"Rules: {NAME} · code {band_text(band)} total odds a day · Safe, every leg market AND stats model "
-            f">={bar:.0%} + last-10 check · 1-{MAX_LEGS} legs, one per match · top leagues (no cups, national teams "
-            "FIFA top ~50) · no unders · full match only · home or neutral picks first · no safe code = day held"
-            + (f" · {FALLBACK_MIN_P:.0%} fallback" if fallback else ""))
+            f">={bar:.0%} + last-10 check · 1-{MAX_LEGS} legs, one per match · {scope} · no unders · full match only"
+            " · home or neutral picks first · no safe code = day held"
+            + (f" · {FALLBACK_MIN_P:.0%} fallback" if fallback else "") + (" · widened" if widened else ""))
 
 
 def r2(x: float) -> float:

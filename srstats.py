@@ -38,6 +38,8 @@ class Game:
     # None when the feed has no minute detail for a game with goals (a 0-0 game is known: no goals)
     min_for: tuple[int, ...] | None = None
     min_ag: tuple[int, ...] | None = None
+    ut: int = 0       # Sportradar unique tournament id of the game (0 = unknown); the team's home league = most common
+                      # non-cup id (rollover widening: cup ties between top-flight sides, safety.wide_problem)
 
     @property
     def minutes_known(self) -> bool:
@@ -166,6 +168,13 @@ def goal_minutes(comment: str, gh: int, ga: int) -> tuple[tuple[int, ...], tuple
     return tuple(h), tuple(a)
 
 
+def _int(x) -> int:
+    try:
+        return int(x or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _uid(competitor_id: str) -> str:
     return (competitor_id or "").rsplit(":", 1)[-1]
 
@@ -227,7 +236,7 @@ class SportradarStats:
             mf, ma = (None, None) if gm is None else ((gm[0], gm[1]) if is_home else (gm[1], gm[0]))
             tf.games.append(Game("H" if is_home else "A", gh if is_home else ga, ga if is_home else gh,
                                  (hh if is_home else ha), (ha if is_home else hh), opp,
-                                 int((m.get("time") or {}).get("uts") or 0), mf, ma))
+                                 int((m.get("time") or {}).get("uts") or 0), mf, ma, _int(m.get("_utid"))))
         tf.games.sort(key=lambda g: -g.uts)
         return tf
 

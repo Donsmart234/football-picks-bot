@@ -753,11 +753,175 @@ def stake_500():
     check([r["stake"] for r in ladder.plan_rows(1000, b)][:4] == [1000, 1300, 1700, 2200], "1,000 plan unchanged")
 
 
+# ---------------------------------------------------------------- 3b. widened step (c) (user's rule 2026-12-15)
+def mkform(home_ut: int, away_ut: int, n_home: int = 10, n_away: int = 10, cup_ut: int = 0):
+    """Stats-feed form: n games per team, mostly in its home league (ut), one cup game (cup_ut) when given."""
+    from srstats import Game, MatchForm, TeamForm, H2H
+
+    def team(name, ut, n):
+        games = [Game("H" if i % 2 else "A", 2, 0, 1, 0, "X", 1_800_000_000 - i * 86400, ut=(cup_ut if cup_ut and i == 0
+                                                                                            else ut)) for i in range(n)]
+        return TeamForm(uid=name, name=name, games=games)
+    return MatchForm(team("Home FC", home_ut, n_home), team("Away FC", away_ut, n_away), H2H())
+
+
+def leagues_and_wide_rules():
+    print("widening scope: first divisions, cups, top-flight teams")
+    import leagues
+    import safety
+    E = lambda cat, lg, ut, cid, h="Home FC", a="Away FC": SimpleNamespace(  # noqa: E731
+        category=cat, league=lg, tournament_id=f"sr:tournament:{ut}", category_id=f"sr:category:{cid}", home=h, away=a)
+    check(leagues.is_first_division(E("Denmark", "Superliga", 39, 8)), "Denmark Superliga (id) is a first division")
+    check(leagues.is_first_division(E("Kenya", "Premier League", 99901, 999)), "Kenya Premier League (name) counts")
+    check(leagues.is_first_division(E("Peru", "Liga 1", 99902, 998)), "Peru Liga 1 (name) counts")
+    for args, what in (((("England", "League One", 24, 1)), "England League One"),
+                       ((("England", "Northern Premier League", 99903, 1)), "Northern Premier League"),
+                       ((("Germany", "2. Bundesliga", 44, 30)), "2. Bundesliga"),
+                       ((("Austria", "2. Liga", 99904, 17)), "Austria 2. Liga"),
+                       ((("Chile", "Primera B", 99905, 997)), "Chile Primera B"),
+                       ((("Australia", "NPL Victoria", 99906, 34)), "NPL Victoria"),
+                       ((("England", "Championship", 18, 1)), "Championship (second tier)")):
+        check(not leagues.is_first_division(E(*args)), f"{what} is not a first division")
+    check(not leagues.is_first_division(E("Denmark", "Superliga", 39, 8, h="FC Copenhagen U19")),
+          "youth / women / reserve sides stay out")
+    check(leagues.is_cup(E("Spain", "Copa del Rey", 329, 32)) and leagues.is_cup(E("Egypt", "Egypt Cup", 99907, 996)),
+          "top-list and other cups are cups")
+    check(not leagues.wide_candidate(E("International Clubs", "Club Friendly Games", 853, 393)),
+          "club friendlies are never widened to")
+    check(leagues.wide_candidate(E("England", "Premier League", 17, 1)), "top list is in the widened scope")
+    # the widened league rule on legs
+    cup = mkleg("c", 1.25, 0.84, side="home", utid="329", category_id="sr:category:32", league="Spain · Copa del Rey")
+    check(safety.wide_problem(cup, mkform(8, 8, cup_ut=329)) == "", "Copa del Rey between two LaLiga sides passes")
+    why = safety.wide_problem(cup, mkform(8, 99999, cup_ut=329))
+    check("isn't a top-flight team" in why, f"cup game with a lower-tier side is out ({why})")
+    check(safety.home_league(mkform(8, 8, cup_ut=329).home) == 8, "a team's home league = its most common league id")
+    efl = mkleg("x", 1.25, 0.84, side="home", utid="21", category_id="sr:category:1", league="England · EFL Cup")
+    check("isn't a top-flight team" in safety.wide_problem(efl, mkform(17, 18, cup_ut=21)),
+          "EFL Cup v a Championship side is out (Championship isn't top flight)")
+    dk = mkleg("d", 1.22, 0.83, side="home", utid="39", category_id="sr:category:8", league="Denmark · Superliga")
+    check(safety.wide_problem(dk, mkform(39, 39)) == "", "Danish Superliga leg passes the widened league rule")
+    w9 = safety.wide_problem(dk, mkform(39, 39, n_away=9))
+    check("full last-10" in w9, f"widened legs need the full last-10 stats ({w9})")
+    l1 = mkleg("l", 1.40, 0.90, side="home", utid="24", category_id="sr:category:1", league="England · League One")
+    check(safety.wide_problem(l1, mkform(24, 24)).startswith("not a first division"), "League One stays out")
+    check(safety.widened_leg(dk) and safety.widened_leg(cup) and not safety.widened_leg(mkleg("t", 1.2, 0.9, side="home")),
+          "widened tag only on legs outside the top-leagues rule")
+
+
+async def widened_step():
+    print("widened step (c): top 85% -> top 80% -> wider first divisions / top-flight cups at 80% -> hold")
+    import ladder
+    import safety
+    m = lambda eid, odds, est, **kw: mkleg(eid, odds, est, side=kw.pop("side", "home"), **kw)  # noqa: E731
+    cup = dict(utid="329", category_id="sr:category:32", league="Spain · Copa del Rey")
+    dk = dict(utid="39", category_id="sr:category:8", league="Denmark · Superliga")
+    ke = dict(utid="99901", category_id="sr:category:999", league="Kenya · Premier League")
+    l1 = dict(utid="24", category_id="sr:category:1", league="England · League One")
+    legs = {
+        "t1": [m("t1", 1.12, 0.90)],                                           # top league, 85%: can't reach 1.50 alone
+        "t2": [m("t2", 1.25, 0.84, **cup)],                                     # Copa del Rey, LaLiga v LaLiga
+        "t3": [m("t3", 1.30, 0.86, **cup)],                                     # Copa del Rey v a 3rd-tier side
+        "w1": [m("w1", 1.22, 0.83, **dk),
+               m("w1", 1.60, 0.85, market="Over/Under", pick="Under 3.5", mid="18", tags=("totals", "under"), **dk),
+               m("w1", 1.55, 0.86, market="1st Half - Over/Under", pick="Over 0.5", mid="68",
+                 tags=("halves", "over", "totals"), **dk)],
+        "w2": [m("w2", 1.35, 0.88, **ke)],                                      # only 9 games in the feed
+        "w3": [m("w3", 1.40, 0.90, **l1)],                                      # League One: not a first division
+        "w4": [m("w4", 1.45, 0.88, market="Both Teams to Score", pick="No", mid="29", tags=("btts",),
+                 outcome_id="76", **dk)],                                       # BTTS No = an under
+        "w5": [m("w5", 1.50, 0.79, p_stats=0.79, **dk)],                        # below 80%
+    }
+    forms = {"t1": mkform(17, 17), "t2": mkform(8, 8, cup_ut=329), "t3": mkform(8, 99999, cup_ut=329),
+             "w1": mkform(39, 39), "w2": mkform(99901, 99901, n_away=9), "w3": mkform(24, 24), "w4": mkform(39, 39),
+             "w5": mkform(39, 39)}
+    s = fake_scanner(legs, top={"t1"})
+    pool = await s.pool()
+    pool.forms.update(forms)
+    real_lp = safety.leg_problem
+    # stats rules are exercised in test_safety.py; here only the bar matters
+    safety.leg_problem = lambda l, f, min_p=None: ("" if l.est + 1e-9 >= (min_p or safety.SAFE_MIN_P) and
+                                                   l.p_stats + 1e-9 >= (min_p or safety.SAFE_MIN_P) else "below bar")
+    bar = (ladder.MIN_P, safety.SAFE_MIN_P)
+    try:
+        r = await s.ladder_slip(band=(1.50, 2.00))
+    finally:
+        safety.leg_problem = real_lp
+    ids = sorted(l["event_id"] for l in r["legs"])
+    check(bool(r["legs"]) and 1.50 <= r["total_odds"] <= 2.00 and r["widened"] and r["fallback"],
+          f"85% and 80% top-league miss -> widened code ({ids}, {r['total_odds']})")
+    check(set(ids) <= {"t1", "t2", "w1"} and len(ids) == len(set(ids)) and len(ids) <= ladder.MAX_LEGS,
+          "only allowed legs: one per match, at most 4 (no lower-tier cup side, no 9-game team, no League One)")
+    check(all(l["est"] >= 0.80 and l["p_stats"] >= 0.80 for l in r["legs"]), "every widened-step leg >= 80% (both)")
+    check(not any("under" in l["tags"] or l["market_id"] == "29" or {"halves", "minutes"} & set(l["tags"])
+                  for l in r["legs"]), "no unders, no BTTS No, no half markets")
+    check(all(l.get("widened") == (l["event_id"] != "t1") for l in r["legs"]) and any(l.get("widened") for l in r["legs"]),
+          "widened legs tagged, the top-league leg isn't")
+    check(r["rules_line"].endswith("widened") and "80% fallback" in r["rules_line"] and "Widened" in r["note"]
+          and "first divisions" in r["rules"]["leagues"], "Rules line says 'widened'")
+    check((ladder.MIN_P, safety.SAFE_MIN_P) == bar == (0.85, 0.85), "the 85% bar is restored after widening")
+    from tracker import ladder_day_text
+    dd = ladder.new_state(500.0, band=(1.50, 2.00))
+    dd["value"] = 500.0
+    txt = ladder_day_text(dd, r, "")
+    check(txt.splitlines()[0].endswith("widened") and "<b>widened</b>" in txt, "day text: Rules line + leg tag")
+    from history import leg_record
+    check(all(leg_record(l).get("widened") == l.get("widened") for l in r["legs"]), "history keeps the widened tag")
+
+    # widened step not needed when the top leagues make it at 80%
+    legs2 = {"a": [m("a", 1.12, 0.90)], "b": [m("b", 1.40, 0.82, p_stats=0.83)], "w1": [m("w1", 1.30, 0.95, **dk)]}
+    s2 = fake_scanner(legs2, top={"a", "b"})
+    r2 = await s2.ladder_slip(band=(1.50, 2.00))
+    check(r2["legs"] and not r2.get("widened") and "w1" not in [l["event_id"] for l in r2["legs"]]
+          and not r2["rules_line"].endswith("widened"), "top leagues at 80% reach the band: no widening")
+
+    # everything fails -> held, note says the widened step was tried
+    legs3 = {"t1": [m("t1", 1.12, 0.90)], "w3": [m("w3", 1.40, 0.90, **l1)], "t3": [m("t3", 1.30, 0.86, **cup)]}
+    s3 = fake_scanner(legs3, top={"t1"})
+    p3 = await s3.pool()
+    p3.forms.update({"t1": mkform(17, 17), "w3": mkform(24, 24), "t3": mkform(8, 99999, cup_ut=329)})
+    safety.leg_problem = lambda l, f, min_p=None: ""
+    try:
+        r3 = await s3.ladder_slip(band=(1.50, 2.00))
+    finally:
+        safety.leg_problem = real_lp
+    check(not r3["legs"] and r3["held"] and r3.get("widen_tried") and "Widening" in r3["note"] and not r3.get("widened"),
+          f"widened step also short -> day held ({r3['note'][-120:]})")
+    # switch off
+    ladder.WIDEN = False
+    try:
+        r4 = await fake_scanner(legs, top={"t1"}).ladder_slip(band=(1.50, 2.00))
+    finally:
+        ladder.WIDEN = True
+    check(not r4["legs"] and not r4.get("widen_tried"), "LADDER_WIDEN=0 turns the widened step off")
+
+
+def wide_select():
+    print("widened pool selection")
+    import scanner as sc
+    from bookmakers import Event
+    t0 = datetime.now(timezone.utc) + timedelta(hours=5)
+    ev = lambda i, cat, lg, ut, cid, mc=100: Event(event_id=f"sr:match:{i}", home=f"H{i}", away=f"A{i}", start=t0,  # noqa: E731
+                                                     league=lg, category=cat, tournament_id=f"sr:tournament:{ut}",
+                                                     category_id=f"sr:category:{cid}", market_count=mc)
+    evs = [ev(1, "Egypt", "Egypt Cup", 99907, 996), ev(2, "Denmark", "Superliga", 39, 8),
+           ev(3, "England", "Premier League", 17, 1), ev(4, "England", "League Two", 25, 1),
+           ev(5, "Simulated Reality League", "SRL Premier League", 99908, 995)]
+    s = sc.Scanner.__new__(sc.Scanner)
+    out = [e.event_id for e in s.select(evs, None, 80, None, scope="wide")]
+    check(out == ["sr:match:3", "sr:match:2", "sr:match:1"],
+          f"wide scope: top list first, then first divisions, then cups; League Two / SRL out ({out})")
+    top = [e.event_id for e in s.select(evs, None, 80, None)]
+    check(top == ["sr:match:3"], "default scope unchanged: top list only")
+
+
 def main():
     stake_500()
     template()
     money()
     asyncio.run(slips())
+    leagues_and_wide_rules()
+    asyncio.run(widened_step())
+    wide_select()
     tr, rec2 = asyncio.run(tracker_flow())
     asyncio.run(texts(tr, rec2))
     new_default()

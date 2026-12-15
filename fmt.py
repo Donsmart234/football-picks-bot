@@ -68,7 +68,7 @@ def leg_lines(l: dict, i: int | None = None, why: bool = False, status: bool = F
     out = (f"{head}<b>{esc(teams(l))}</b>{st}\n"
            f"    {esc(kick_local(l))} · {esc(l.get('league', ''))}\n"
            f"    {esc(l.get('market', ''))}: <b>{esc(l.get('pick', ''))}</b> @ <code>{(l.get('odds') or 0):.2f}</code>"
-           f"{est}{chk}{score}")
+           f"{est}{chk}{score}" + (" · <b>widened</b>" if l.get("widened") else ""))
     if why and l.get("why"):
         out += f"\n    <i>{esc(l['why'][:220])}</i>"
     return out

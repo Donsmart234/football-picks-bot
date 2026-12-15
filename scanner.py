@@ -51,6 +51,7 @@ TIER_ALIASES = {"safe": "safe", "low": "safe", "mid": "mid", "mid-safe": "mid", 
                 "grand-audit": "audit", "all": "audit"}
 DAYS = {"today", "tomorrow", "24h", "48h"}
 MAX_EVENTS = 80
+WIDE_MAX_EVENTS = int(__import__("os").environ.get("LADDER_WIDE_MAX_EVENTS") or 80)   # widened ladder step, all scopes
 ROLLOVER_MIN_P = safety.SAFE_MIN_P   # 85% since 2026-11-14 (safety.py)
 ROLLOVER_MIN_ODDS = 1.12   # 1.03-1.10 legs add bookmaker margin and leg count for almost no odds
 STATS_EVENTS = 40
@@ -102,7 +103,7 @@ def uid_of(competitor_id: str) -> str:
     return s if s.isdigit() and len(s) <= 9 else ""
 
 
-def ladder_leg_ok(l, c: Constraints | None = None) -> bool:
+def ladder_leg_ok(l, c: Constraints | None = None, widened: bool = False) -> bool:
     """One leg of a savings ladder code: Safe (safety.py: top league incl. national-team quality, market est AND stats
     model >= 85%, market-specific last-10 rule), stats-confirmed, odds >= ladder.LEG_MIN_ODDS (1.05 since
     2026-11-14, 1.12 before: 85% legs price about 1.05-1.15), no under / half /
@@ -114,7 +115,7 @@ def ladder_leg_ok(l, c: Constraints | None = None) -> bool:
     get = (lambda k, d=None: l.get(k, d)) if isinstance(l, dict) else (lambda k, d=None: getattr(l, k, d))
     return (get("verdict") == "confirmed" and float(get("est") or 0) + 1e-9 >= ladder.MIN_P
             and float(get("odds") or 0) + 1e-9 >= ladder.LEG_MIN_ODDS and c.leg_ok(l, ladder.MIN_P)
-            and safety.is_safe(l))
+            and safety.is_safe(l, widened=widened))    # widened: the league is checked by safety.wide_problem
 
 
 def rollover_allowed(e: Event) -> bool:
@@ -287,10 +288,16 @@ class Scanner:
         return [e for e in evs if now + timedelta(minutes=5) < e.start <= now + timedelta(hours=hours)]
 
     def select(self, events: list[Event], leagues: list[str] | None, cap: int,
-               rules: Constraints | None = None) -> list[Event]:
+               rules: Constraints | None = None, scope: str = "top") -> list[Event]:
         """Matches to scan. Default: top-leagues allowlist only (leagues.py, by Sportradar ids). Widened only when
-        the user explicitly names leagues / countries / teams or asks for all leagues."""
+        the user explicitly names leagues / countries / teams or asks for all leagues. scope="wide" (the ladder's
+        widened step only): top list + other first divisions + cups (leagues.wide_candidate), top list first."""
         evs = [e for e in events if not _excluded(e)]
+        if scope == "wide":
+            import leagues as lg
+            evs = [e for e in evs if lg.wide_candidate(e)]
+            return sorted(evs, key=lambda e: (0 if top_league(e) and not lg.is_cup(e) else
+                                              1 if lg.is_first_division(e) else 2, _prio(e)))[:cap]
         if not (leagues or (rules is not None and rules.widens_leagues())):
             evs = [e for e in evs if top_league(e)]
         if leagues:
@@ -302,13 +309,15 @@ class Scanner:
 
     # ---- pool -------------------------------------------------------------
     async def pool(self, day: str = "today", leagues: list[str] | None = None, cap: int = MAX_EVENTS,
-                   rules: Constraints | None = None, fresh: bool = False) -> Pool:
+                   rules: Constraints | None = None, fresh: bool = False, scope: str = "top",
+                   reuse: "Pool | None" = None) -> Pool:
         """Scanned matches for a window. `rules` = match-level constraints (leagues/countries/teams/kick-off):
         when set, the 80 matches are chosen among those that satisfy them (separate cache entry)."""
         day = day if (day in DAYS or re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(day))) else "today"
         mkey = rules.match_key() if rules is not None else ""
         rules = rules if mkey else None
-        key = f"{day}|{','.join(sorted(x.lower() for x in leagues or []))}|{cap}|{mkey}"
+        key = f"{day}|{','.join(sorted(x.lower() for x in leagues or []))}|{cap}|{mkey}" + (
+            f"|{scope}" if scope != "top" else "")
         ttl = FRESH_TTL if fresh else POOL_TTL      # refresh = re-read prices unless the copy is under a minute old
         p = self._pools.get(key)
         if p and time.time() - p.created < ttl:
@@ -319,10 +328,24 @@ class Scanner:
             if p and time.time() - p.created < ttl:
                 return p
             t0 = time.time()
-            events = self.select(await self.window_events(day), leagues, cap, rules)
+            win = await self.window_events(day)
+            if scope == "wide":
+                import leagues as lg
+                lg.register_events(win)
+            events = self.select(win, leagues, cap, rules, scope)
             pool = Pool(created=time.time(), day=day, events=events)
-            results = await asyncio.gather(*(self.bm.event_markets(e.event_id, None, cache=False) for e in events))
-            for e, mk in zip(events, results):
+            have = set()
+            if reuse is not None:              # widened step: the top-league pool's matches aren't fetched again
+                for e in events:
+                    if e.event_id in reuse.legs:
+                        pool.legs[e.event_id] = reuse.legs[e.event_id]
+                        pool.scanned += 1
+                        have.add(e.event_id)
+                    if e.event_id in reuse.forms:
+                        pool.forms[e.event_id] = reuse.forms[e.event_id]
+            todo = [e for e in events if e.event_id not in have]
+            results = await asyncio.gather(*(self.bm.event_markets(e.event_id, None, cache=False) for e in todo))
+            for e, mk in zip(todo, results):
                 if mk is None:
                     pool.failed += 1
                     continue
@@ -798,37 +821,78 @@ class Scanner:
         band = ladder.norm_band(band)
         res = self._ladder_pick(pool, allowed, band, exclude)
         fb = ladder.FALLBACK_MIN_P
-        if res["legs"] or not allowed or not fb or fb + 1e-9 >= ladder.MIN_P:
+        if res["legs"] or not fb or fb + 1e-9 >= ladder.MIN_P:
             return res
-        # 80% fallback (user's choice 2026-12-15): the 85% legs can't reach the band, so retry once with market AND
+        # (b) 80% fallback (user's choice 2026-12-15): the 85% legs can't reach the band, so retry once with market AND
         # stats model each >= 80%, every other rule unchanged (top leagues, one leg per match, no unders, full match
-        # only, last-10 check). Done synchronously (no await) so no other task sees the lowered bar.
+        # only, last-10 check).
+        if allowed:
+            res80 = self._at_bar(fb, pool, allowed, band, exclude)
+            if res80["legs"]:
+                return res80
+            res["note"] += (f" The {fb:.0%} fallback also found no 1-{ladder.MAX_LEGS} leg code in "
+                            f"{ladder.band_text(band)} ({res80['candidates']} legs passed at {fb:.0%}).")
+            res["fallback_tried"] = True
+            res["fallback_candidates"] = res80["candidates"]
+        if not ladder.WIDEN:
+            return res
+        # (c) widen (user's rule 2026-12-15: top leagues by default, widen only when needed to reach the target, and
+        # tag it): other first divisions + cup games between two top-flight sides, still at 80% (market AND stats),
+        # full last-10 stats for every widened leg, every other rule unchanged. (d) nothing passes -> held.
+        try:
+            wpool = await self.pool(day, fresh=fresh, scope="wide", cap=WIDE_MAX_EVENTS, reuse=pool)
+            near = [e for e in wpool.events if any(l.est + 1e-9 >= fb and l.odds + 1e-9 >= ladder.LEG_MIN_ODDS
+                                                   and "under" not in l.tags for l in wpool.legs.get(e.event_id) or [])]
+            await self.ensure_stats(wpool, near)
+            wide = [e for e in near if not leagues.is_top(e) or leagues.is_cup(e)]
+        except Exception as exc:                  # rate limit / feed down: keep the held day, say why
+            log.warning("ladder widened step failed: %s", exc.__class__.__name__)
+            res["note"] += f" The widened step (other first divisions, top-flight cup games) couldn't run ({exc.__class__.__name__})."
+            res["widen_tried"] = True
+            res["widen_error"] = exc.__class__.__name__
+            return res
+        if not wide:
+            res["note"] += " No other first-division or top-flight cup matches to widen to."
+            res["widen_tried"] = True
+            res["widen_candidates"] = 0
+            return res
+        resw = self._at_bar(fb, wpool, near, band, exclude, widened=True)
+        if resw["legs"]:
+            return resw
+        res["note"] += (f" Widening to other first divisions and top-flight cup games ({len(wide)} more matches) "
+                        f"found no code either ({resw['candidates']} legs passed).")
+        res["widen_tried"] = True
+        res["widen_candidates"] = resw["candidates"]
+        res["widen_rejected_reasons"] = resw.get("rejected_reasons", {})
+        res["widen_near_misses"] = resw.get("near_misses", [])
+        return res
+
+    def _at_bar(self, bar: float, pool, allowed: list, band: tuple, exclude: set | None = None,
+                widened: bool = False) -> dict:
+        """_ladder_pick at a lowered Safe bar (market AND stats model each >= bar). Done synchronously (no await) so
+        no other task sees the lowered bar; the bar and every leg's safe_note are restored after."""
+        import ladder
         live = (ladder.MIN_P, safety.SAFE_MIN_P)
         notes = {id(l): l.safe_note for ls in pool.legs.values() for l in ls}
-        ladder.MIN_P = safety.SAFE_MIN_P = fb
+        ladder.MIN_P = safety.SAFE_MIN_P = bar
         try:
             for eid, ls in pool.legs.items():
                 if eid in pool.forms:
                     for l in ls:
-                        l.safe_note = safety.leg_problem(l, pool.forms[eid], min_p=fb)
-            res80 = self._ladder_pick(pool, allowed, band, exclude, fallback=True)
+                        l.safe_note = safety.leg_problem(l, pool.forms[eid], min_p=bar)
+            return self._ladder_pick(pool, allowed, band, exclude, fallback=True, widened=widened)
         finally:
             ladder.MIN_P, safety.SAFE_MIN_P = live
             for ls in pool.legs.values():
                 for l in ls:
                     if id(l) in notes:
                         l.safe_note = notes[id(l)]
-        if res80["legs"]:
-            return res80
-        res["note"] += (f" The {fb:.0%} fallback also found no 1-{ladder.MAX_LEGS} leg code in "
-                        f"{ladder.band_text(band)} ({res80['candidates']} legs passed at {fb:.0%}).")
-        res["fallback_tried"] = True
-        res["fallback_candidates"] = res80["candidates"]
-        return res
 
     def _ladder_pick(self, pool, allowed: list, band: tuple, exclude: set | None = None,
-                     fallback: bool = False) -> dict:
-        """The ladder search on a ready pool at the current bar (ladder.MIN_P). No awaits."""
+                     fallback: bool = False, widened: bool = False) -> dict:
+        """The ladder search on a ready pool at the current bar (ladder.MIN_P). No awaits. widened=True: the league
+        rule is safety.wide_problem (other first divisions, cup games between top-flight sides, full last-10 stats)
+        instead of the top-leagues rule; legs outside the top-leagues rule are tagged 'widened'."""
         import ladder
         c = Constraints(exclude_markets=list(ladder.EXCLUDE_MARKETS), stats_confirmed_only=True,
                         min_leg_prob=ladder.MIN_P)
@@ -841,10 +905,12 @@ class Scanner:
             for l in pool.legs.get(e.event_id) or []:
                 if not (l.odds <= hi_t and not_started(l, soon) and not (exclude and sel_key(l) in exclude)):
                     continue
-                if ladder_leg_ok(l, c):
+                wp = safety.wide_problem(l, pool.forms.get(e.event_id)) if widened else ""
+                if ladder_leg_ok(l, c, widened=widened) and not wp:
                     strong.append(l)
                 elif l.est >= 0.80 and l.odds + 1e-9 >= ladder.LEG_MIN_ODDS and "under" not in l.tags:
-                    why = safety.safe_problem(l) or ("not stats-confirmed" if l.verdict != "confirmed" else "rules")
+                    why = (safety.safe_problem(l, widened=widened) or wp
+                           or ("not stats-confirmed" if l.verdict != "confirmed" else "rules"))
                     key = re.sub(r" \d+(\.\d+)?% below", " below", why.split(" (")[0].split(":")[0])[:60]
                     rejected[key] = rejected.get(key, 0) + 1
                     if l.p_fit is not None and FAMILIES.get(l.market_id) and FAMILIES[l.market_id].period == "ft":
@@ -866,9 +932,14 @@ class Scanner:
         est = math.prod(l.est for l in legs) if legs else 0.0
         best_total = math.prod(sorted((l.odds for l in banded(strong)), reverse=True)[:ladder.MAX_LEGS]) \
             if strong else 0.0
+        wide_ids = {id(l) for l in legs if widened and safety.widened_leg(l)}
         if legs:
             note = (f"{ladder.MIN_P:.0%} fallback: no code at the 85% bar reached {ladder.band_text(band)}, so every "
                     f"leg here is market and stats model each >={ladder.MIN_P:.0%}. " if fallback else "")
+            if wide_ids:
+                note += (f"Widened: no top-league code reached {ladder.band_text(band)} at 85% or {ladder.MIN_P:.0%}, so "
+                         f"{len(wide_ids)} leg{'s' if len(wide_ids) != 1 else ''} come from another first division or a "
+                         "cup game between top-flight teams (tagged 'widened'; full last-10 stats for both teams). ")
             note += (f"Includes a pick that relies on the away team: no home / neutral-only code reached "
                     f"{ladder.band_text(band)} today."
                     if away_used and any(l.side == "away" for l in legs) else "")
@@ -885,6 +956,10 @@ class Scanner:
                     + (" Most common reasons legs were left out: " + "; ".join(f"{k} ({v})" for k, v in top_why)
                        + "." if top_why else ""))
         jl = [l.to_json() for l in legs]
+        for l, j in zip(legs, jl):
+            if id(l) in wide_ids:
+                j["widened"] = True
+                j["tag"] = "widened"
         return {"tier": "ladder", "label": ladder.label(band), "target": ladder.plan_odds(band), "band": list(band),
                 "total_odds": round(total, 2),
                 "est_prob": round(est, 4) if legs else 0.0, "reached": bool(legs), "legs": jl,
@@ -894,12 +969,14 @@ class Scanner:
                 "near_misses": [{"match": l.match, "league": l.league, "pick": l.pick, "odds": l.odds,
                                  "est": round(l.est, 3), "p_stats": None if l.p_stats is None else round(l.p_stats, 3),
                                  "why": why} for _, l, why in sorted(near, key=lambda x: -x[0])[:10]],
-                "rules": {"min_p": ladder.MIN_P, "leagues": "allowlist (no domestic cups, national teams FIFA top ~50)",
+                "rules": {"min_p": ladder.MIN_P, "leagues": ("widened: top list + other first divisions + cup games "
+                                                             "between top-flight teams (full last-10 stats)" if widened
+                                                             else "allowlist (no domestic cups, national teams FIFA top ~50)"),
                           "no_unders": True, "full_match": True, "odds": [lo_t, hi_t], "max_legs": ladder.MAX_LEGS,
                           "leg_min_odds": ladder.LEG_MIN_ODDS, "one_leg_per_match": True,
                           "model_and_market": True, "last10_check": True},
-                "rules_line": ladder.rules_line(band, fallback=fallback and bool(legs)),
-                "fallback": fallback and bool(legs),
+                "rules_line": ladder.rules_line(band, fallback=fallback and bool(legs), widened=bool(wide_ids)),
+                "fallback": fallback and bool(legs), "widened": bool(wide_ids),
                 "constraints": c.to_dict(), "constraint_check": verify({"legs": jl, "target": ladder.plan_odds(band)}, c,
                                                                        ladder.MIN_P),
                 "day": pool.day, "scanned": pool.scanned,

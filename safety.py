@@ -309,3 +309,49 @@ def preferred_market(l) -> bool:
     stronger side. Single-team goal lines come after them."""
     fam = FAMILIES.get(str(_get(l, "market_id") or ""))
     return bool(fam and fam.kind in ("dc", "total", "ah", "dnb", "1x2"))
+
+
+# ---------------------------------------------------------------- rollover widening (ladder step (c), 2026-12-15)
+FULL_GAMES = 10       # widened legs need the full last-10 record of both teams in the stats feed
+
+
+def home_league(team) -> int | None:
+    """A team's own league id: the most common competition id in its last 10 games that isn't a cup / UEFA /
+    national-team competition (needs at least 3 such games)."""
+    from collections import Counter
+    cnt = Counter(g.ut for g in (getattr(team, "games", None) or [])[:10]
+                  if getattr(g, "ut", 0) and not leagues.not_home_league(g.ut))
+    if not cnt:
+        return None
+    ut, n = cnt.most_common(1)[0]
+    return ut if n >= 3 else None
+
+
+def wide_problem(l, form) -> str:
+    """League / data check of a leg in the widened rollover step. '' = passes. On top of the Safe rules (checked at
+    the 80% bar by the caller): the full last-10 record of both teams, and the competition is a top-list league
+    (national-team quality rules unchanged), another first division, or a cup game where BOTH sides play in a
+    first division (each team's home league from its own last-10 games)."""
+    if not form or not getattr(form, "ok", False) or not form.home or not form.away:
+        return "missing team stats"
+    ut = _utid(l)
+    row = leagues.TOP_LEAGUES.get(ut) if ut is not None else None
+    if leagues.is_top(l) and not (row and row[2] == "cup"):
+        return league_problem(l)            # top-list league / UEFA / national (national-team quality rules apply)
+    hn, an = len(form.home.games[:10]), len(form.away.games[:10])
+    if hn < FULL_GAMES or an < FULL_GAMES:
+        return f"widened legs need the full last-10 stats ({hn}/{an} games)"
+    if leagues.is_cup(l):
+        for team, nm in ((form.home, _get(l, "home")), (form.away, _get(l, "away"))):
+            hl = home_league(team)
+            if not leagues.top_flight_utid(hl):
+                return f"cup game: {nm or team.name} isn't a top-flight team"
+        return ""
+    if leagues.is_first_division(l):
+        return ""
+    return "not a first division or a cup game between top-flight teams"
+
+
+def widened_leg(l) -> bool:
+    """A leg the default (top leagues, no cups) scope would have left out: tagged 'widened' on the slip."""
+    return bool(league_problem(l))

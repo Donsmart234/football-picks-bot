@@ -161,7 +161,7 @@
       const t = (ro.tickets || []).slice(-10).reverse();
       h += `<div class="label">Tickets</div><div class="card">${t.length ? t.map((x) => `<div class="leg"><span class="r num"><b>${x.total_odds ? Number(x.total_odds).toFixed(2) : ""}</b></span>
           <b>Day ${x.day}</b> · ${esc(x.date)} · ${esc(String(x.status).replace("_", " ").toUpperCase())}${x.code ? ` · <span class="num">${esc(x.code)}</span>` : ""}
-          <div class="m">${(x.legs || []).map((l) => esc(l.home + " v " + l.away + " · " + l.pick)).join("<br>")}${x.note && !x.legs.length ? esc(x.note) : ""}</div></div>`).join("") : `<div class="sub">No tickets yet: the first code comes at about 09:00 WAT.</div>`}</div>`;
+          <div class="m">${(x.legs || []).map((l) => esc(l.home + " v " + l.away + " · " + l.pick) + (l.widened ? ' <span class="tag">widened</span>' : "")).join("<br>")}${x.note && !x.legs.length ? esc(x.note) : ""}</div></div>`).join("") : `<div class="sub">No tickets yet: the first code comes at about 09:00 WAT.</div>`}</div>`;
     } else {
       h += `<div class="card"><div class="label" style="margin-top:0">Start a plan</div>
         <div class="row2"><input class="field num" id="rostake" inputmode="text" autocomplete="off" placeholder="Stake, e.g. 500, 5h, 1k" value="1000">

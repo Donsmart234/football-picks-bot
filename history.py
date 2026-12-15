@@ -214,6 +214,7 @@ def leg_record(l: dict) -> dict:
         "odds": float(l["odds"]) if l.get("odds") else None,
         "est": round(float(l["est"]), 4) if l.get("est") is not None else None,
         "verdict": l.get("verdict", ""), "status": "pending", "score": "", "note": "",
+        **({"widened": True} if l.get("widened") else {}),     # rollover leg from the widened step (tagged)
     }
 
 
