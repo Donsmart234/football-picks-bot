@@ -791,6 +791,7 @@ class MiniApp:
         import ladder as _ladder
         out["cook_min_p"] = _cook.MIN_P
         out["cook_last"] = getattr(self.s.cooker, "last", {})
+        out["jobs_running"] = sum(1 for j in self._jobs.values() if j.get("status") == "running")
         out["ladder_default_band"] = list(_ladder.DEFAULT_BAND)
         out["model"] = model.info()
         return web.json_response(out)
