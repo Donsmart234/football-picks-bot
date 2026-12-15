@@ -169,6 +169,8 @@ button.row:active { background: var(--surface-press); }
 .btn.is-busy { color: transparent; }
 .btn.is-busy::after { content: ""; position: absolute; width: 18px; height: 18px; border-radius: 50%;
   border: 2px solid rgba(0, 20, 11, .25); border-top-color: var(--accent-ink); animation: spin .7s linear infinite; }
+.btn.is-loading { opacity: .8; }
+.btn.is-loading::before { content: ""; width: 16px; height: 16px; border-radius: 50%; border: 2px solid rgba(0, 20, 11, .25); border-top-color: var(--accent-ink); animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .icon-btn { width: var(--tap); height: var(--tap); border-radius: 12px; display: grid; place-items: center; color: var(--text-2);
   background: var(--surface-3); border: 1px solid var(--line); transition: transform var(--t-fast) var(--ease), background var(--t-fast); flex: none; }
@@ -281,7 +283,7 @@ button.row:active { background: var(--surface-press); }
 .stat .v { font-size: var(--fs-lg); font-weight: 650; margin-top: 3px; letter-spacing: -.01em; white-space: nowrap; }
 .stat .v small { font-size: 12px; color: var(--text-3); font-weight: 500; margin-left: 2px; }
 .ticket-actions { padding: var(--s4) var(--s5) var(--s5); }
-.ticket-actions .btn:first-child { margin-top: 0; }
+.ticket-actions > .btn:first-child { margin-top: 0; }
 .ticket-note { margin: 0 var(--s5) var(--s4); padding: 0 var(--s3); border-radius: var(--r-sm); background: var(--amber-soft); color: #FFD08A;
   font-size: 12.5px; line-height: 1.5; border: 1px solid rgba(255, 181, 71, .18); }
 .ticket-note summary { list-style: none; display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); font-weight: 600; cursor: pointer; }
@@ -347,8 +349,9 @@ button.row:active { background: var(--surface-press); }
 .steps li.now { color: var(--text); }
 .steps li.now .dotc { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
 .steps li.now .dotc::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
-.stage-line { margin-top: var(--s3); padding-top: var(--s3); border-top: 1px solid var(--line); color: var(--text-2); font-size: 12.5px;
-  font-family: var(--mono); font-weight: 600; letter-spacing: .01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage-line { margin-top: var(--s3); padding-top: var(--s3); border-top: 1px solid var(--line); color: var(--text-3); font-size: 12.5px;
+  font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage-line::first-letter { text-transform: uppercase; }
 
 /* ---------------------------------------------------------------- skeleton */
 .sk { position: relative; overflow: hidden; background: var(--surface-2); border-radius: var(--r-sm); }

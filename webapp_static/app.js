@@ -263,44 +263,54 @@
       <input class="field" id="league" placeholder="UCL, EPL, LaLiga, Arsenal ..." value="${esc(st.league)}">
       <div class="label">Markets <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">Optional</span></div>
       <div class="chips" id="mk">${MARKETS.map((x) => `<button class="chip ${st.markets.has(x) ? "on" : ""}" data-k="${esc(x)}">${esc(x)}</button>`).join("")}</div>
-      <button class="btn ${st.busy ? "is-busy" : ""}" id="go" ${st.busy ? "disabled" : ""}>${ic("cook")}Cook and book</button>
+      <button class="btn ${st.busy ? "is-loading" : ""}" id="go" ${st.busy ? "disabled" : ""}>${st.busy ? "Cooking" : ic("cook") + "Cook and book"}</button>
       <div id="out">${st.busy ? progressHtml() : st.res ? resultHtml(st.res) : ""}</div>
       ${disclaimer()}`;
   }
+  const STEPS = [[0, "Reading SportyBet"], [10, "Checking team stats and form"], [72, "Widening the search if needed"], [92, "Picking the legs"], [95, "Booking the code"]];
+  function stepIdx(p) { let k = 0; STEPS.forEach(([t], i) => { if (p >= t) k = i; }); return k; }
   function progressHtml() {
-    return `<div class="card"><div class="step-head"><span class="eyebrow">Cooking</span><span class="num" id="ldp">${st.p}%</span></div>
-      <div class="progress"><i id="ldbar" style="width:${st.p}%"></i></div><div class="sub" id="sg">${esc(st.stage)}</div></div>`;
+    const k = stepIdx(st.p);
+    return `<div class="card stepper" id="stepper" aria-live="polite">
+      <div class="step-head"><span class="eyebrow">Cooking your code</span><span class="step-pct num" id="ldp">${st.p}<small>%</small></span></div>
+      <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${st.p}"><i id="ldbar" style="width:${st.p}%"></i></div>
+      <ol class="steps" id="steps">${STEPS.map(([, l], i) => `<li class="${i < k ? "done" : i === k ? "now" : ""}"><span class="dotc">${i < k ? ic("check", "xs") : ""}</span>${l}</li>`).join("")}</ol>
+      <div class="stage-line" id="sg">${esc(st.stage || "starting")}</div></div>`;
   }
   function showProgress() {
-    const b = $("#ldbar"), p = $("#ldp"), s = $("#sg");
-    if (b) b.style.width = st.p + "%"; if (p) p.textContent = st.p + "%"; if (s) s.textContent = st.stage;
+    const b = $("#ldbar"), p = $("#ldp"), s = $("#sg"), ol = $("#steps");
+    if (b) { b.style.width = st.p + "%"; b.parentNode.setAttribute("aria-valuenow", st.p); }
+    if (p) p.innerHTML = st.p + "<small>%</small>";
+    if (s) s.textContent = st.stage;
+    if (ol) {
+      const k = stepIdx(st.p);
+      [...ol.children].forEach((li, i) => {
+        const cls = i < k ? "done" : i === k ? "now" : "";
+        if (li.className !== cls) { li.className = cls; li.firstChild.innerHTML = i < k ? ic("check", "xs") : ""; if (cls === "done") hap.soft(); }
+      });
+    }
   }
   function resultHtml(r) {
     if (!r.legs || !r.legs.length) {
       const rej = r.rejected ? Object.entries(r.rejected).slice(0, 5).map(([k, v]) => `${esc(k)} ${v}`).join(", ") : "";
       return `<div class="card state err-state"><div class="icon-tile">${ic("alert")}</div><h2>${esc(r.label || "No code this time")}</h2>
-        <p>${esc(r.error || "Nothing passed the bar.")}</p>${r.rules ? `<p class="muted">${esc(r.rules)}</p>` : ""}${rej ? `<p class="muted">Rejected: ${rej}</p>` : ""}
-        <button class="btn ghost" data-act="recook">${ic("refresh")}Recook</button></div>`;
+        <p>${esc(r.error || "Nothing passed the bar.")}</p>${rej ? `<p class="muted">Rejected: ${rej}</p>` : ""}
+        <button class="btn" data-act="recook">${ic("refresh")}Recook</button>
+        ${r.rules ? `<details class="card flat rules" style="text-align:left;margin-top:16px"><summary class="eyebrow">Rules used</summary><div class="sub" style="margin-top:10px">${esc(r.rules)}</div></details>` : ""}</div>`;
     }
-    const tgt = r.target ? ` <span class="sub">(target ${r.target[0]}-${r.target[1]})</span>` : "";
-    const legs = r.legs.map((l, i) => `<div class="leg"><div class="leg-teams"><div class="tm"><span>${i + 1}. ${esc(l.home)} v ${esc(l.away)}</span></div></div>
-        <div class="leg-odds"><b class="num">${l.odds.toFixed(2)}</b></div>
-        <div class="leg-market"><div class="leg-pick">${esc(l.market)}: <b>${esc(l.pick)}</b></div><span class="sub num">${Math.round(l.est * 100)}%</span></div>
-        <div class="leg-meta">${esc((l.kickoff_local || "").slice(-11))}${l.fancy ? ' <span class="tag f">fancy</span>' : ""}${l.wide ? ' <span class="tag">wider league</span>' : ""}</div></div>`).join("");
-    const notes = (r.notes || []).map((n) => `<div class="note">${esc(n)}</div>`).join("");
-    return `<div class="card">
-      <div class="sub">${esc(r.rules || "")}</div>
-      <div style="margin:14px 0 12px;display:flex;align-items:center;justify-content:space-between;gap:12px">${r.code ? `<div class="code-big">${esc(r.code)}</div>${copyBtn(r.code)}` : `<div class="err">${esc(r.book_error || "Not booked")}</div>`}</div>
-      <div class="kv"><span>Total odds</span><span class="num">${odds2(r.total_odds || 0)}${tgt}</span>
-        <span>Legs</span><span>${r.legs.length}${r.mode === "fancy" ? ` &middot; fancy ${r.fancy_legs}/${r.legs.length}` : ""}</span>
-        <span>Estimate</span><span>${pct(r.est_prob)}</span>
-        <span>Kickoff</span><span>${esc(r.first_kickoff)}${r.last_kickoff !== r.first_kickoff ? " to " + esc(r.last_kickoff) : ""} WAT</span></div>
-      ${notes}
-      ${r.code ? `<button class="btn" data-act="open">${ic("open")}Open in SportyBet</button>` : ""}
-      <div class="btns"><button class="btn ghost small" data-act="recook">${ic("refresh")}Recook</button>
-        <button class="btn ghost small" data-act="img">${ic("image")}Slip image</button></div>
-      <div id="imgbox"></div>
-    </div><div class="card" style="padding:4px 0">${legs}</div>`;
+    const kick = `${esc(r.first_kickoff || "")}${r.last_kickoff && r.last_kickoff !== r.first_kickoff ? " to " + esc(r.last_kickoff) : ""}`;
+    const t = { code: r.code, status: r.code ? "booked" : "check", total_odds: r.total_odds, est_prob: r.est_prob, legs: r.legs,
+      note: (r.notes || []).join(" ") };
+    const legsTxt = `${r.legs.length}${r.mode === "fancy" && r.fancy_legs != null ? `<small>${r.fancy_legs} fancy</small>` : ""}`;
+    const extra = `<div class="btns"><button class="btn ghost small" data-act="recook">${ic("refresh")}Recook</button>
+        <button class="btn ghost small" data-act="img">${ic("image")}Slip image</button></div><div id="imgbox"></div>`;
+    let h = `<div class="label" style="margin-top:28px">Your code</div>`;
+    h += ticketCard(t, { title: r.label || "Cook", link: r.link, stats: [["Odds", odds2(r.total_odds || 0)], ["Legs", legsTxt], ["Estimate", pct(r.est_prob)]],
+      sub: (r.target ? `Target ${r.target[0]} to ${r.target[1]} &middot; ` : "") + (kick ? `Kickoff ${kick} WAT` : ""), extra });
+    if (!r.code) h = h.replace('<div class="code-none">No code</div>', `<div class="code-none err">${esc(r.book_error || "Not booked")}</div>`)
+      + `<div class="card">${extra}</div>`;
+    if (r.rules) h += `<details class="card flat rules"><summary class="eyebrow">Rules used</summary><div class="sub" style="margin-top:10px">${esc(r.rules)}</div></details>`;
+    return h;
   }
   function renderCook() { view.innerHTML = cookForm(); }
   function body(recook) {
@@ -342,7 +352,7 @@
       r.legs.forEach((l) => { st.exclude.push(`${l.event_id}|${l.market_id}|${l.specifier || ""}|${l.outcome_id}`); st.used.push(l.event_id); });
     }
     if (r.code) cooksAdd(r);
-    if (st.tab === "cook") renderCook();
+    if (st.tab === "cook" && !st.sub) { renderCook(); const o = $("#out"); if (o) setTimeout(() => o.scrollIntoView({ behavior: "smooth", block: "start" }), 50); }
     else if (r.code) toast("Your cook is ready: " + r.code, "ok");
     hap.note(r.code ? "success" : "warning");
   }
@@ -376,7 +386,7 @@
         <div class="tm">${crest(l.home_uid, l.home)}<span>${esc(l.home)}</span>${sc ? `<b class="sc num">${sc[0]}</b>` : ""}</div>
         <div class="tm">${crest(l.away_uid, l.away)}<span>${esc(l.away)}</span>${sc ? `<b class="sc num">${sc[1]}</b>` : ""}</div>
       </div>
-      <div class="leg-odds"><b class="num">${odds2(l.odds)}</b>${chip(ls)}</div>
+      <div class="leg-odds"><b class="num">${odds2(l.odds)}</b>${l.status ? chip(ls) : ""}</div>
       <div class="leg-market"><div class="leg-pick">${esc(l.market)} &middot; <b>${esc(l.pick)}</b></div></div>
       ${est ? `<div class="conf" title="Model confidence"><div class="conf-track"><div class="conf-fill ${conf < 80 ? "mid" : ""}" style="width:${Math.min(100, conf)}%"></div></div><span class="num">${conf}%</span></div>` : ""}
       <div class="leg-meta">${l.league ? `<span>${esc(l.league)}</span><span class="dot"></span>` : ""}<span class="num">${esc(kickShort(l))}</span>${l.fancy ? '<span class="tag f">fancy</span>' : ""}${l.widened || l.wide ? '<span class="tag">widened</span>' : ""}${l.note ? `<span class="dot"></span><span>${esc(l.note)}</span>` : ""}</div>
@@ -394,12 +404,13 @@
     return `<article class="ticket ${muted ? "muted-t" : ""}">
       <div class="ticket-face">
         <div class="ticket-top"><span class="ticket-title">${esc(o.title || `Day ${t.day}`)}${t.date ? ` &middot; <span class="num">${esc(t.date)}</span>` : ""}</span>${chip(t.status)}</div>
+        ${o.sub ? `<div class="sub" style="margin-top:4px;font-size:12px">${o.sub}</div>` : ""}
         <div class="code-row">${code ? `<div class="code-big" aria-label="Booking code">${esc(code)}</div>${copyBtn(code)}` : `<div class="code-none">${t.status === "no_slip" ? "Held: no game cleared the bar" : "No code"}</div>`}</div>
         ${code || t.total_odds ? `<div class="stats">${statsH.map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v num">${v}</div></div>`).join("")}</div>` : ""}
       </div>
-      ${code && !o.noActions ? `<div class="ticket-actions"><button class="btn" data-act="opencode" data-code="${esc(code)}">${ic("open")}Open in SportyBet</button>${bookedHtml(t)}${o.extra || ""}</div>` : ""}
+      ${code && !o.noActions ? `<div class="ticket-actions"><button class="btn" data-act="opencode" data-code="${esc(code)}" ${o.link ? `data-url="${esc(o.link)}"` : ""}>${ic("open")}Open in SportyBet</button>${bookedHtml(t)}${o.extra || ""}</div>` : ""}
       ${t.note && o.showNote !== false ? `<details class="ticket-note"><summary>${ic("info", "xs")}<span>${esc(noteTitle(t.note))}</span></summary><div>${esc(t.note.trim())}</div></details>` : ""}
-      ${legs.length ? `<div class="legs"><div class="legs-h"><span class="eyebrow">${legs.length} ${legs.length === 1 ? "leg" : "legs"}</span>${t.est_prob ? `<span class="eyebrow">Estimate <span class="num">${pct(t.est_prob)}</span></span>` : ""}</div>${legs.map(legRow).join("")}</div>` : ""}
+      ${legs.length ? `<div class="legs"><div class="legs-h"><span class="eyebrow">${legs.length} ${legs.length === 1 ? "leg" : "legs"}</span>${t.est_prob && !o.stats ? `<span class="eyebrow">Estimate <span class="num">${pct(t.est_prob)}</span></span>` : ""}</div>${legs.map(legRow).join("")}</div>` : ""}
     </article>`;
   }
 
@@ -590,7 +601,7 @@
     else if (act === "retryplan") { st.sub = null; showPlanDetail(t.dataset.plan); }
     else if (act === "recook") cook(true);
     else if (act === "open" && st.res && st.res.link) openLink(st.res.link);
-    else if (act === "opencode") openLink(sbLink(t.dataset.code));
+    else if (act === "opencode") openLink(t.dataset.url || sbLink(t.dataset.code));
     else if (act === "gorollover") go("rollover");
     else if (act === "gotable") { st.wantTable = true; go("rollover"); }
     else if (act === "opencook") { const c = cooksGet()[Number(t.dataset.idx)]; if (c) { st.res = c; go("cook"); setTimeout(() => { const o = $("#out"); if (o) o.scrollIntoView({ behavior: "smooth" }); }, 60); } }
