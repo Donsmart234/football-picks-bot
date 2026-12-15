@@ -518,8 +518,8 @@
     const when = parseWhen(p.created_at);
     return `<button class="row" data-act="plan" data-plan="${esc(p.id)}">
       <div class="icon-tile ${p.status === "active" ? "g" : ""}">${ic("rollover", "sm")}</div>
-      <div class="grow"><div class="t">Plan from ${esc(shortWhen(when).replace(/^Today/, "today"))}</div>
-        <div class="s">Start <span class="num">${money(d.start || d.stake)}</span> &middot; day <span class="num">${Math.min(d.current_day || 1, 16)}</span> of 16${d.savings ? ` &middot; saved <span class="num">${money(d.savings)}</span>` : ""}</div></div>
+      <div class="grow"><div class="t num">${esc(shortWhen(when) || "Rollover plan")}</div>
+        <div class="s"><span class="num">${money(d.start || d.stake)}</span> &middot; day <span class="num">${Math.min(d.current_day || 1, 16)}/16</span></div></div>
       <div class="end">${chip(p.status)}</div>${ic("chev", "chev")}
     </button>`;
   }
