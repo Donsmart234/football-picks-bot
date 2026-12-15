@@ -21,7 +21,11 @@ from telegram.constants import ParseMode
 
 import config
 import ladder
-from bookmakers import BookingError, Selection
+import os
+
+import httpx
+
+from bookmakers import BookingError, RateLimited, Selection
 from fmt import RULE, esc, leg_lines, record_text
 from history import HistoryStore, new_id, now_iso, slip_record
 from scanner import sel_key
@@ -31,6 +35,11 @@ log = logging.getLogger(__name__)
 TZ = ZoneInfo(config.LOCAL_TZ)
 MORNING_HOUR = 9
 LAST_GEN_HOUR = 20
+START_RETRY_S = float(os.environ.get("ROLLOVER_START_RETRY_S", "20"))   # wait before the one day-1 retry
+
+
+class StartFailed(ValueError):
+    """Day 1 of a new plan couldn't be built (e.g. SportyBet rate limit); the plan was not left running."""
 ROLLOVER_TARGETS = (2.0, 3.0, 4.0, 5.0)
 EARLY_CONFIRM_S = 60          # an early call must hold on two looks at least this far apart
 
@@ -353,7 +362,7 @@ class Tracker:
         await self.history.save(rec)
         day = None
         if generate and datetime.now(TZ).hour < LAST_GEN_HOUR:
-            day = await self.generate_day(rec, force=True, push=push)
+            day = await self._first_day(rec, push)
         return rec, day
 
     async def create_ladder(self, start: float | None = None, autobook: bool = True, generate: bool = True,
@@ -372,8 +381,41 @@ class Tracker:
         await self.history.save(rec)
         day = None
         if generate and datetime.now(TZ).hour < LAST_GEN_HOUR:
-            day = await self.generate_day(rec, force=True, push=push)
+            day = await self._first_day(rec, push)
         return rec, day
+
+    async def _first_day(self, rec: dict, push: bool) -> dict:
+        """Day 1 of a new plan. A transient failure (SportyBet rate limit, network) gets one retry after
+        START_RETRY_S; if day 1 still can't be built, the plan is closed (status stopped, end_reason 'start failed')
+        so it doesn't sit active without a code (the 15 Dec bug: the user saw 'failed', a retry said 'already
+        running', and the tick booked the code silently later) and StartFailed says why."""
+        d = rec["data"]
+        last: Exception | None = None
+        for attempt in (1, 2):
+            try:
+                return await self.generate_day(rec, force=True, push=push)
+            except Exception as exc:                      # noqa: BLE001 - reason logged, plan closed below
+                last = exc
+                transient = isinstance(exc, (RateLimited, httpx.HTTPError, asyncio.TimeoutError))
+                log.warning("rollover start %s (stake %s, band %s): day-1 build failed, attempt %d: %s: %s",
+                            rec["id"], d.get("start", d.get("stake")), d.get("band"), attempt,
+                            type(exc).__name__, exc, exc_info=attempt == 2 or not transient)
+                if any(x.get("slip_id") or x.get("code") for x in d.get("log") or []):
+                    return d["log"][-1]                   # a code was already booked: keep the plan
+                if attempt == 1 and transient:
+                    if START_RETRY_S > 0:
+                        await asyncio.sleep(START_RETRY_S)
+                    continue
+                break
+        rec["status"] = "stopped"
+        d["ended"] = now_iso()
+        d["end_reason"] = f"start failed: {type(last).__name__}: {last}"[:200]
+        await self.history.save(rec)
+        why = ("SportyBet is rate-limiting requests right now" if isinstance(last, RateLimited) else
+               "SportyBet didn't answer in time" if isinstance(last, (httpx.HTTPError, asyncio.TimeoutError)) else
+               f"building today's code failed ({type(last).__name__})")
+        raise StartFailed(f"Couldn't start the plan: {why}. Nothing was booked or staked and no plan is running. "
+                          "Tap Start again in a minute.") from last
 
     @staticmethod
     def is_ladder(plan_or_data: dict | None) -> bool:

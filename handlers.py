@@ -480,6 +480,7 @@ async def rollover_action(ctx, chat: int, action: str, stake=None, band=None, ed
         await _show_menu(ctx, chat, text + "\n\n" + ladder_status_text(None), ro_kb(False), edit_msg)
         return
     if action == "start":
+        log.info("rollover start tapped: stake %s, band %s, plan running %s", stake, band, bool(act))
         if act:
             await _show_menu(ctx, chat, "A rollover plan is already running.\n\n" + ladder_status_text(act),
                              ro_kb(True), edit_msg)
@@ -503,8 +504,10 @@ async def rollover_action(ctx, chat: int, action: str, stake=None, band=None, ed
             await p.finish(esc(str(exc)), ro_kb(False))
             return
         except Exception as exc:
-            log.warning("ladder start failed: %s", exc, exc_info=True)
-            await p.finish("Starting the plan failed on my side. Try again.", ro_kb(False))
+            log.warning("ladder start failed (stake %s, band %s): %s: %s", st, b, type(exc).__name__, exc,
+                        exc_info=True)
+            await p.finish(f"Starting the plan failed on my side ({esc(type(exc).__name__)}). Nothing was booked. "
+                           "Tap Start again in a minute.", ro_kb(False))
             return
         rec = await tr.history.get(rec["id"]) or rec
         d = rec["data"]

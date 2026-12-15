@@ -914,6 +914,50 @@ def wide_select():
     check(top == ["sr:match:3"], "default scope unchanged: top list only")
 
 
+async def start_failure():
+    print("tracker: a day-1 build failure (SportyBet rate limit) doesn't leave a plan running")
+    import tracker as trk
+    from bookmakers import RateLimited
+    from storage import Storage
+    from tracker import StartFailed, Tracker
+    trk.START_RETRY_S = 0
+    st = Storage(os.path.join(tempfile.mkdtemp(), "t.sqlite3"))
+
+    class Flaky(FakeScanner):
+        def __init__(self, fails):
+            super().__init__()
+            self.fails = fails
+
+        async def ladder_slip(self, **kw):
+            self.calls += 1
+            if self.calls <= self.fails:
+                raise RateLimited("SportyBet rate limit")
+            return self.next
+
+    sc = Flaky(5)
+    sv = SimpleNamespace(storage=st, bookmaker=FakeBook(), scanner=sc)
+
+    async def find_event(eid):
+        return None
+    sv.find_event = find_event
+    tr = Tracker(sv)
+    tr.bot = FakeBot()
+    tr.ping_tests = True
+    try:
+        await tr.create_ladder(1000, band=L)
+        check(False, "rate-limited start raises StartFailed")
+    except StartFailed as exc:
+        check("rate-limiting" in str(exc) and "Nothing was booked" in str(exc), "StartFailed gives the reason")
+    check(sc.calls == 2, "one retry on a rate limit")
+    check(await tr.active_rollover() is None, "no orphan active plan after a failed start")
+    check(not tr.bot.sent, "nothing pushed on a failed start")
+    sc2 = Flaky(1)                                          # first try rate-limited, retry works
+    sv.scanner = sc2
+    rec, day = await tr.create_ladder(1000, band=L)
+    check(sc2.calls == 2 and day and day.get("code") == "FAKE01", "retry after one rate limit books day 1")
+    check((await tr.active_rollover() or {}).get("id") == rec["id"], "plan active after the retry")
+
+
 def main():
     stake_500()
     template()
@@ -926,6 +970,7 @@ def main():
     asyncio.run(texts(tr, rec2))
     new_default()
     asyncio.run(tracker_default())
+    asyncio.run(start_failure())
     print()
     if FAILS:
         print(f"{len(FAILS)} FAILED")
