@@ -150,6 +150,14 @@ class MiniApp:
             if user is None:
                 return web.json_response({"error": "forbidden"}, status=403)
             request["tg_user"] = user
+            try:
+                return await handler(request)
+            except web.HTTPException:
+                raise
+            except Exception as exc:              # every /api/* answer is JSON with a plain message, never a stack
+                log.warning("api %s failed: %s", request.path, exc, exc_info=True)
+                return web.json_response({"error": "Something went wrong on my side. Try again in a minute."},
+                                         status=500)
         return await handler(request)
 
     def register(self, app: web.Application) -> None:
@@ -159,6 +167,7 @@ class MiniApp:
         app.router.add_get("/app/{name:[a-z0-9_.-]+\\.(?:js|css|svg|png|jpg)}", self.asset)
         app.router.add_post("/api/cook", self.cook)
         app.router.add_get("/api/cook/options", self.cook_options)
+        app.router.add_get("/api/cook/job", self.cook_job)
         app.router.add_get("/api/rollover", self.rollover_get)
         app.router.add_get("/api/rollover/tickets", self.rollover_tickets)
         app.router.add_post("/api/rollover", self.rollover_post)
@@ -242,7 +251,7 @@ class MiniApp:
             "catalogue": {k: {"name": v.name, "group": v.group, "outcomes": v.outcomes} for k, v in CATALOGUE.items()},
             "min_p": __import__("cook").MIN_P})
 
-    async def _cook_run(self, data: dict, admin: bool) -> dict:
+    async def _cook_run(self, data: dict, admin: bool, progress=None) -> dict:
         req = cookparse.from_fields(data)
         if req is None:
             return {"ok": False, "error": "Tell me what to cook (fancy, mega, or odds like 5)."}
@@ -250,7 +259,7 @@ class MiniApp:
             return {"ok": False, "error": "Pick at least one market (e.g. GG, over 1.5, no penalty)."}
         exclude = {str(x) for x in (data.get("exclude") or [])[:200]}
         used = {str(x) for x in (data.get("used_events") or [])[:100]}
-        res = await self.s.cooker.cook(req, exclude=exclude, used_events=used)
+        res = await self.s.cooker.cook(req, exclude=exclude, used_events=used, progress=progress)
         if data.get("list") and admin:              # preview: nothing booked, saved or sent
             res["preview"] = True
             return res
@@ -266,8 +275,18 @@ class MiniApp:
         {"async": true} = run as a job (GET /api/admin/job?id=)."""
         data = await self._json(request)
         admin = bool(request["tg_user"].get("admin"))
-        if admin and data.get("async"):
-            return web.json_response({"job": self._start_job(self._cook_run(data, admin))})
+        if data.get("async"):
+            # background job (the Mini App always cooks this way): a long cook can't hit a proxy timeout; the app
+            # polls GET /api/cook/job?id= for pct / stage / result
+            job: dict = {}
+
+            async def progress(pct: int, stage: str) -> None:
+                job.update(pct=int(pct), stage=str(stage))
+            jid = self._start_job(self._cook_run(data, admin, progress), uid=request["tg_user"].get("id"),
+                                  plain_error="Cooking failed on my side. Try again.")
+            job = self._jobs[jid]
+            job.update(pct=2, stage="starting")
+            return web.json_response({"job": jid})
         try:
             res = await self._cook_run(data, admin)
         except Exception as exc:
@@ -275,9 +294,9 @@ class MiniApp:
             return web.json_response({"ok": False, "error": "Cooking failed on my side. Try again."}, status=500)
         return self._gz(web.json_response(res))
 
-    def _start_job(self, coro) -> str:
+    def _start_job(self, coro, uid=None, plain_error: str = "") -> str:
         jid = secrets.token_urlsafe(9)
-        job = {"status": "running", "started": time.time()}
+        job = {"status": "running", "started": time.time(), "uid": uid}
         self._jobs[jid] = job
 
         async def run():
@@ -286,18 +305,30 @@ class MiniApp:
                 job["status"] = "done"
             except Exception as exc:
                 log.warning("job failed: %s", exc, exc_info=True)
-                job.update(status="failed", error=f"{exc.__class__.__name__}: {str(exc)[:200]}")
+                job.update(status="failed", error=plain_error or f"{exc.__class__.__name__}: {str(exc)[:200]}")
             job["seconds"] = round(time.time() - job["started"], 1)
         job["task"] = asyncio.create_task(run())
         for k in [k for k, v in self._jobs.items() if time.time() - v["started"] > 3600]:
             self._jobs.pop(k, None)
         return jid
 
+    async def cook_job(self, request: web.Request) -> web.Response:
+        """Poll a Mini App cook job: {status: running | done | failed, pct, stage, result | error}."""
+        job = self._jobs.get(request.query.get("id", ""))
+        user = request["tg_user"]
+        if not job or (job.get("uid") != user.get("id") and not user.get("admin")):
+            return web.json_response({"status": "failed", "error": "That cook is no longer on the server (it may have "
+                                      "restarted). Tap Cook again."}, status=404)
+        out = {k: v for k, v in job.items() if k not in ("task", "uid")}
+        if out["status"] == "done":
+            out["pct"], out["stage"] = 100, "done"
+        return self._gz(web.json_response(out))
+
     async def admin_job(self, request: web.Request) -> web.Response:
         job = self._jobs.get(request.query.get("id", ""))
         if not job:
             return web.json_response({"error": "no such job"}, status=404)
-        return self._gz(web.json_response({k: v for k, v in job.items() if k != "task"}))
+        return self._gz(web.json_response({k: v for k, v in job.items() if k not in ("task", "uid")}))
 
     # ---- ladder previews (admin, nothing booked) -------------------------------------
     async def admin_ladder_preview(self, request: web.Request) -> web.Response:

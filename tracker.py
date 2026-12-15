@@ -413,6 +413,8 @@ class Tracker:
         lad = d.get("mode") == ladder.MODE
         entry = {"day": n, "date": today, "status": "no_slip", "note": res.get("note", ""), "slip_id": "", "code": "",
                  "total_odds": res["total_odds"], "est_prob": res["est_prob"], "legs": len(res["legs"])}
+        if res.get("fallback"):
+            entry.update(fallback=True, rules=res.get("rules_line", ""))
         if d.get("value") and res["legs"]:
             entry.update(stake=d["value"], expected_return=round(d["value"] * res["total_odds"], 2))
         d["last_gen_date"] = today
@@ -437,7 +439,7 @@ class Tracker:
                                                               l["outcome_id"]) for l in res["legs"]])
             except BookingError as exc:
                 entry["note"] = f"Booking failed: {exc}"
-        srec = await self.record(res["legs"], code, "rollover", "rollover", self._label(d),
+        srec = await self.record(res["legs"], code, "rollover", "rollover", self._label(d) + (" · 80% fallback" if res.get("fallback") else ""),
                                  res["total_odds"], res["est_prob"], test=d.get("test"), rollover_id=rec["id"],
                                  rollover_day=n, target=float(d["target"]))
         entry.update(status="pending", slip_id=srec["id"] if srec else "", code=code)
@@ -783,7 +785,7 @@ class Tracker:
     async def _replace_day(self, slip: dict, plan: dict, res: dict, code: str) -> dict:
         d = plan["data"]
         n = slip["data"].get("rollover_day") or d["current_day"]
-        new = await self.record(res["legs"], code, "rollover", "rollover", self._label(d),
+        new = await self.record(res["legs"], code, "rollover", "rollover", self._label(d) + (" · 80% fallback" if res.get("fallback") else ""),
                                 res["total_odds"], res["est_prob"], test=d.get("test"), rollover_id=plan["id"],
                                 rollover_day=n, target=float(d["target"]))
         if not new:
@@ -878,7 +880,7 @@ def ladder_day_text(d: dict, res: dict, code: str, note: str = "") -> str:
     stake = float(d.get("value") or 0)
     band = ladder.band_of(d)
     nxt = ladder.stake_for(n + 1, d["start"], band) if n < ladder.DAYS else None
-    lines = [esc(ladder.rules_line(band)),
+    lines = [esc(res.get("rules_line") or ladder.rules_line(band)),
              f"<b>Ladder day {n}/{ladder.DAYS}</b> · start {d['start']:,.0f}" + (f"\nCode <code>{esc(code)}</code>"
                                                                                   if code else ""), RULE]
     for i, l in enumerate(res["legs"], 1):

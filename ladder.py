@@ -49,6 +49,8 @@ import re
 BASE = 1000.0
 MIN_P = float(__import__("os").environ.get("SAFE_MIN_P") or 0.85)   # market estimate AND stats model, each (safety.py); 80% (market only) until 2026-11-14
 MAX_LEGS = 4
+# user's choice 2026-12-15: when no 85% code reaches the band, retry once at 80% (same rules otherwise); 0 = off
+FALLBACK_MIN_P = float(__import__("os").environ.get("LADDER_FALLBACK_MIN_P") or 0.80)
 LEG_MIN_ODDS = float(__import__("os").environ.get("LADDER_LEG_MIN_ODDS") or 1.05)   # 1.12 until 2026-11-14: 85% legs price ~1.05-1.12
 MIN_STAKE = 100.0
 SB_MIN_STAKE = 10.0                # SportyBet NG minimum stake per slip; no ladder stake goes below it
@@ -159,11 +161,14 @@ def derive_template(band=None) -> tuple[tuple[float, float | None], ...]:
     return t
 
 
-def rules_line(band=None) -> str:
-    """The 'Rules:' line every ladder reply starts with (plain text, no HTML)."""
+def rules_line(band=None, fallback: bool = False) -> str:
+    """The 'Rules:' line every ladder reply starts with (plain text, no HTML). fallback=True: the day's code came from
+    the 80% fallback (market AND stats model each >= FALLBACK_MIN_P), tagged '80% fallback'."""
+    bar = FALLBACK_MIN_P if fallback else MIN_P
     return (f"Rules: {NAME} · code {band_text(band)} total odds a day · Safe, every leg market AND stats model "
-            f">={MIN_P:.0%} + last-10 check · 1-{MAX_LEGS} legs, one per match · top leagues (no cups, national teams "
-            "FIFA top ~50) · no unders · full match only · home or neutral picks first · no safe code = day held")
+            f">={bar:.0%} + last-10 check · 1-{MAX_LEGS} legs, one per match · top leagues (no cups, national teams "
+            "FIFA top ~50) · no unders · full match only · home or neutral picks first · no safe code = day held"
+            + (f" · {FALLBACK_MIN_P:.0%} fallback" if fallback else ""))
 
 
 def r2(x: float) -> float:

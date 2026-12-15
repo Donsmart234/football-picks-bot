@@ -450,6 +450,26 @@ async def miniapp():
                   "admin list mode: preview, nothing booked")
             r = await cl.post("/api/cook", json={"mode": "market"}, headers=adm)
             check("Pick at least one market" in r.json().get("error", ""), "market mode needs a market")
+            # background cook job: POST async -> job id, GET /api/cook/job polls pct/stage/result
+            r = await cl.post("/api/cook", json={"mode": "normal", "odds": "5", "list": True, "async": True},
+                              headers=adm)
+            jid = r.json().get("job")
+            check(r.status_code == 200 and bool(jid), "async cook returns a job id")
+            jj = {}
+            for _ in range(120):
+                jr = await cl.get("/api/cook/job", params={"id": jid}, headers=adm)
+                jj = jr.json()
+                check(jr.status_code == 200 and "pct" in jj and "uid" not in jj and "task" not in jj,
+                      "job poll has pct, hides internals")
+                if jj.get("status") != "running":
+                    break
+                await asyncio.sleep(0.1)
+            check(jj.get("status") == "done" and jj.get("pct") == 100 and (jj.get("result") or {}).get("preview")
+                  and not bm.booked, "cook job finishes with the preview result, nothing booked")
+            jr = await cl.get("/api/cook/job", params={"id": "nope"}, headers=adm)
+            check(jr.status_code == 404 and jr.json().get("error"), "unknown job id -> JSON 404 with a message")
+            jr = await cl.get("/api/cook/job", params={"id": jid})
+            check(jr.status_code == 403 and "error" in jr.json(), "job poll needs auth, JSON error")
             r = await cl.get("/app")
             check(r.status_code == 200 and b"Cook" in r.content and b"Rollover" in r.content, "/app has Cook + Rollover")
     finally:

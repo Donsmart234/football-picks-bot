@@ -792,13 +792,47 @@ class Scanner:
         incl. single-team goal lines, then away-side picks (said so). Nothing passes -> no code: the ladder day is
         HELD (nothing staked, the day and stake stay)."""
         import ladder
-        c = Constraints(exclude_markets=list(ladder.EXCLUDE_MARKETS), stats_confirmed_only=True,
-                        min_leg_prob=ladder.MIN_P)
         pool = await self.pool(day, fresh=fresh)
-        soon = datetime.now(timezone.utc) + timedelta(minutes=5)
         allowed = [e for e in pool.events if rollover_allowed(e)]
         await self.ensure_stats(pool, allowed)
         band = ladder.norm_band(band)
+        res = self._ladder_pick(pool, allowed, band, exclude)
+        fb = ladder.FALLBACK_MIN_P
+        if res["legs"] or not allowed or not fb or fb + 1e-9 >= ladder.MIN_P:
+            return res
+        # 80% fallback (user's choice 2026-12-15): the 85% legs can't reach the band, so retry once with market AND
+        # stats model each >= 80%, every other rule unchanged (top leagues, one leg per match, no unders, full match
+        # only, last-10 check). Done synchronously (no await) so no other task sees the lowered bar.
+        live = (ladder.MIN_P, safety.SAFE_MIN_P)
+        notes = {id(l): l.safe_note for ls in pool.legs.values() for l in ls}
+        ladder.MIN_P = safety.SAFE_MIN_P = fb
+        try:
+            for eid, ls in pool.legs.items():
+                if eid in pool.forms:
+                    for l in ls:
+                        l.safe_note = safety.leg_problem(l, pool.forms[eid], min_p=fb)
+            res80 = self._ladder_pick(pool, allowed, band, exclude, fallback=True)
+        finally:
+            ladder.MIN_P, safety.SAFE_MIN_P = live
+            for ls in pool.legs.values():
+                for l in ls:
+                    if id(l) in notes:
+                        l.safe_note = notes[id(l)]
+        if res80["legs"]:
+            return res80
+        res["note"] += (f" The {fb:.0%} fallback also found no 1-{ladder.MAX_LEGS} leg code in "
+                        f"{ladder.band_text(band)} ({res80['candidates']} legs passed at {fb:.0%}).")
+        res["fallback_tried"] = True
+        res["fallback_candidates"] = res80["candidates"]
+        return res
+
+    def _ladder_pick(self, pool, allowed: list, band: tuple, exclude: set | None = None,
+                     fallback: bool = False) -> dict:
+        """The ladder search on a ready pool at the current bar (ladder.MIN_P). No awaits."""
+        import ladder
+        c = Constraints(exclude_markets=list(ladder.EXCLUDE_MARKETS), stats_confirmed_only=True,
+                        min_leg_prob=ladder.MIN_P)
+        soon = datetime.now(timezone.utc) + timedelta(minutes=5)
         lo_t, hi_t = band
         strong: list[Leg] = []
         rejected: dict[str, int] = {}
@@ -833,7 +867,9 @@ class Scanner:
         best_total = math.prod(sorted((l.odds for l in banded(strong)), reverse=True)[:ladder.MAX_LEGS]) \
             if strong else 0.0
         if legs:
-            note = (f"Includes a pick that relies on the away team: no home / neutral-only code reached "
+            note = (f"{ladder.MIN_P:.0%} fallback: no code at the 85% bar reached {ladder.band_text(band)}, so every "
+                    f"leg here is market and stats model each >={ladder.MIN_P:.0%}. " if fallback else "")
+            note += (f"Includes a pick that relies on the away team: no home / neutral-only code reached "
                     f"{ladder.band_text(band)} today."
                     if away_used and any(l.side == "away" for l in legs) else "")
         elif not allowed:
@@ -862,7 +898,8 @@ class Scanner:
                           "no_unders": True, "full_match": True, "odds": [lo_t, hi_t], "max_legs": ladder.MAX_LEGS,
                           "leg_min_odds": ladder.LEG_MIN_ODDS, "one_leg_per_match": True,
                           "model_and_market": True, "last10_check": True},
-                "rules_line": ladder.rules_line(band),
+                "rules_line": ladder.rules_line(band, fallback=fallback and bool(legs)),
+                "fallback": fallback and bool(legs),
                 "constraints": c.to_dict(), "constraint_check": verify({"legs": jl, "target": ladder.plan_odds(band)}, c,
                                                                        ladder.MIN_P),
                 "day": pool.day, "scanned": pool.scanned,

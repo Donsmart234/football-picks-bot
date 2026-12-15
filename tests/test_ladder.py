@@ -392,6 +392,38 @@ async def slips():
     # another band per plan
     r12 = await fake_scanner(legs9, top=set(legs9)).ladder_slip(band=(1.3, 1.45))
     check(1.30 <= r12["total_odds"] <= 1.45 and r12["label"] == "Ladder 1.30-1.45", "custom band honoured (scanner)")
+
+    print("80% fallback (1.50-2.00)")
+    import safety
+    # 85% legs only reach 1.40 -> retry at 80%: 82% legs (market and stats) complete the band; an 80% under, a
+    # 79% leg and a second leg on the same match stay out
+    legs13 = {"a": [m("a", 1.12, 0.90)], "b": [m("b", 1.25, 0.88)],
+              "c": [m("c", 1.30, 0.82, p_stats=0.83)], "d": [m("d", 1.35, 0.81, p_stats=0.82)],
+              "u": [m("u", 1.60, 0.84, market="Over/Under", pick="Under 3.5", mid="18", tags=("totals", "under"))],
+              "w": [m("w", 1.70, 0.79)]}
+    bar = (ladder.MIN_P, safety.SAFE_MIN_P)
+    r13 = await fake_scanner(legs13, top=set(legs13)).ladder_slip(band=(1.50, 2.00))
+    ids13 = sorted(l["event_id"] for l in r13["legs"])
+    check(bool(r13["legs"]) and 1.50 <= r13["total_odds"] <= 2.00 and r13["fallback"],
+          f"85% can't reach 1.50 -> 80% fallback gives a code ({ids13}, {r13['total_odds']})")
+    check(all(l["est"] >= 0.80 and l["p_stats"] >= 0.80 for l in r13["legs"]) and not {"u", "w"} & set(ids13)
+          and len(ids13) == len(set(ids13)), "fallback legs each >= 80%, no unders, one per match")
+    check(r13["rules_line"].endswith("80% fallback") and ">=80%" in r13["rules_line"]
+          and r13["rules"]["min_p"] == 0.80 and "80% fallback" in r13["note"], "fallback slip tagged '80% fallback'")
+    check((ladder.MIN_P, safety.SAFE_MIN_P) == bar == (0.85, 0.85), "the 85% bar is restored after the fallback")
+    # a day 85% can make never uses the fallback
+    check(not r9.get("fallback") and "fallback" not in r9["rules_line"], "85% code: no fallback tag")
+    # 80% also fails -> held, note says both bars were tried
+    legs14 = {"a": [m("a", 1.12, 0.90)], "c": [m("c", 1.10, 0.82, p_stats=0.83)]}
+    r14 = await fake_scanner(legs14, top=set(legs14)).ladder_slip(band=(1.50, 2.00))
+    check(not r14["legs"] and r14["held"] and r14.get("fallback_tried") and "80% fallback also" in r14["note"]
+          and not r14.get("fallback"), f"80% also short -> day held ({r14['note'][-90:]})")
+    # tracker text uses the slip's own Rules line
+    from tracker import ladder_day_text
+    dd = ladder.new_state(500.0, band=(1.50, 2.00))
+    dd["value"] = 500.0
+    txt = ladder_day_text(dd, r13, "")
+    check(txt.splitlines()[0].endswith("80% fallback"), "day text starts with the fallback Rules line")
     return res
 
 

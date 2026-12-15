@@ -29,7 +29,10 @@
     if (body) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
     const r = await fetch(path, opt);
     let j = {};
-    try { j = await r.json(); } catch (e) { j = { error: "Bad answer from the server." }; }
+    try { j = await r.json(); } catch (e) {
+      j = { error: r.status >= 500 || r.status === 0 ? `The server is restarting or busy (HTTP ${r.status}). Try again in a minute.`
+                                                   : `Unexpected answer from the server (HTTP ${r.status}).` };
+    }
     if (!r.ok && !j.error) j.error = "HTTP " + r.status;
     return j;
   }
@@ -99,18 +102,29 @@
     if (st.window === "date" && !st.date) { toast("Pick a date first."); return; }
     st.busy = true; st.res = null; renderCook();
     const out = $("#out");
-    const stages = ["reading SportyBet", "checking team stats", "checking team stats", "cross-checking prices", "picking legs", "booking"];
-    let p = 3;
-    out.innerHTML = `<div class="card"><div class="loader" id="ld">${bar(p)}</div><div class="stage" id="sg">${stages[0]}</div></div>`;
-    const tick = setInterval(() => {
-      p = Math.min(92, p + Math.max(1, Math.round((92 - p) / 14)));
-      const ld = $("#ld"), sg = $("#sg");
-      if (ld) ld.textContent = bar(p);
-      if (sg) sg.textContent = stages[Math.min(stages.length - 1, Math.floor(p / 92 * stages.length))];
-    }, 900);
+    let p = 2, stage = "starting";
+    out.innerHTML = `<div class="card"><div class="loader" id="ld">${bar(p)}</div><div class="stage" id="sg">${stage}</div></div>`;
+    const show = () => { const ld = $("#ld"), sg = $("#sg"); if (ld) ld.textContent = bar(p); if (sg) sg.textContent = stage; };
     let r;
-    try { r = await api("/api/cook", body(recook)); } catch (e) { r = { error: "No connection to the server." }; }
-    clearInterval(tick);
+    try {
+      // background job: POST returns a job id at once, then poll (a long cook can't time out the request)
+      const j = await api("/api/cook", Object.assign(body(recook), { async: true }));
+      if (!j.job) r = j.error ? j : { error: "The server didn't start the cook. Try again." };
+      const t0 = Date.now();
+      let misses = 0;
+      while (!r) {
+        await new Promise((ok) => setTimeout(ok, 1500));
+        let s2;
+        try { s2 = await api(`/api/cook/job?id=${encodeURIComponent(j.job)}`); } catch (e) { s2 = { error: "offline" }; }
+        if (s2.status === "done") { r = s2.result || { error: "Empty answer from the server." }; break; }
+        if (s2.status === "failed") { r = { error: s2.error || "Cooking failed on my side. Try again." }; break; }
+        if (s2.status === "running") {
+          misses = 0;
+          p = Math.max(p, Math.min(99, Number(s2.pct) || p)); stage = s2.stage || stage; show();
+        } else if (++misses > 8) { r = { error: s2.error || "Lost contact with the server. Try again in a minute." }; break; }
+        if (Date.now() - t0 > 420000) { r = { error: "This cook is taking too long. Try a narrower ask or Recook." }; break; }
+      }
+    } catch (e) { r = { error: "No connection to the server." }; }
     st.busy = false; st.res = r;
     if (r.legs) {
       r.legs.forEach((l) => { st.exclude.push(`${l.event_id}|${l.market_id}|${l.specifier || ""}|${l.outcome_id}`); st.used.push(l.event_id); });
